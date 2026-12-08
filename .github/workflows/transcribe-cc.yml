@@ -14,6 +14,10 @@ on:
         description: 'จำนวนคลิปที่เกลาภาษา+ตรวจคำทำหนังสือต่อรอบ (แนะนำ 40-60)'
         required: false
         default: '50'
+      embed_limit:
+        description: 'จำนวนคลิปที่สร้าง AI Vector Embeddings ต่อรอบ (แนะนำ 40-60)'
+        required: false
+        default: '60'
 
 jobs:
   transcribe-and-polish:
@@ -110,3 +114,16 @@ jobs:
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
         run: |
           python -u clean_corrupted_transcripts.py --limit 10
+
+      - name: Step 4 - Auto-Generate AI Vector Embeddings (Voyage AI)
+        env:
+          VOYAGE_API_KEY: ${{ secrets.VOYAGE_API_KEY }}
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: |
+          if [ -z "$VOYAGE_API_KEY" ]; then
+            echo "VOYAGE_API_KEY not set in GitHub Secrets, skipping embeddings step."
+            exit 0
+          fi
+          LIMIT="${{ github.event.inputs.embed_limit || '60' }}"
+          python -u generate_embeddings_backfill.py --limit-videos "$LIMIT"

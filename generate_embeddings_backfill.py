@@ -132,6 +132,11 @@ def main() -> None:
     ensure_tables(client)
     checkpoint = load_checkpoint()
     done = set(checkpoint.get("done_video_ids", []))
+    try:
+        rs_done = client.execute("SELECT DISTINCT video_id FROM transcript_embeddings")
+        done.update(row[0] for row in rs_done.rows)
+    except Exception:
+        pass
 
     video_ids = [vid for vid in fetch_video_ids(client, args.limit_videos * 2) if vid not in done]
     video_ids = video_ids[:args.limit_videos]
