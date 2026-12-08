@@ -914,7 +914,14 @@ def chat():
                 yield f"data: {json.dumps({'type': 'status', 'message': 'กำลังวิเคราะห์คำถาม...'}, ensure_ascii=False)}\n\n"
                 
                 extraction_prompt = [
-                    {"role": "system", "content": "You are a search query extractor for Thai Islamic lecture transcripts. Extract 1 to 2 most specific topical keywords from the user's question. Exclude generic words (e.g. คือ, อะไร, ทำไม, ใน, อิสลาม, ศาสนา, มุสลิม, ความสำคัญ, วิธี, อย่างไร). Return ONLY the 1-2 keywords separated by spaces. Example: 'ความสำคัญของการละหมาดในอิสลามคืออะไร?' -> 'ละหมาด'"},
+                    {"role": "system", "content": (
+                        "You are a search query extractor for Thai Islamic lecture transcripts. "
+                        "Extract 2 to 3 specific topical keywords or scholar names from the user's question. "
+                        "Preserve specific names (e.g. อิบนุตัยมียะ, อัลบานี) and key topics (e.g. เวลาละหมาด). "
+                        "Exclude generic filler words (e.g. คือ, อะไร, ทำไม, ใน, อิสลาม, ศาสนา, มุสลิม, ความสำคัญ, วิธี, อย่างไร, ที่, เปรียบเทียบ, เรื่อง, ของ, เกี่ยวกับ). "
+                        "Return ONLY the keywords separated by spaces. "
+                        "Example: 'อิบนุตัยมียะ ที่เปรียบเทียบเรื่องเวลาละหมาด' -> 'อิบนุตัยมียะ เวลาละหมาด'"
+                    )},
                     {"role": "user", "content": last_message}
                 ]
                 
@@ -929,51 +936,68 @@ def chat():
                     logger.error(f"LLM keyword extraction failed: {e}")
                     keywords = last_message
                     
-                stopwords = ["คือ", "อะไร", "ไหม", "ครับ", "ค่ะ", "ช่วยบอก", "หน่อย", "อยากรู้", "เรื่อง", "ว่า", "ยังไง", "บ้าง", "ทำไม", "?", "ในคลิป", "อาจารย์"]
+                stopwords = [
+                    "คือ", "อะไร", "ไหม", "ครับ", "ค่ะ", "ช่วยบอก", "หน่อย", "อยากรู้",
+                    "เรื่อง", "ว่า", "ยังไง", "บ้าง", "ทำไม", "?", "ในคลิป", "อาจารย์",
+                    "ที่", "เกี่ยวกับ", "เปรียบเทียบ", "ของ", "กับ", "และ", "พูดถึง", "กล่าวว่า"
+                ]
                 for word in stopwords:
                     keywords = keywords.replace(word, " ")
                 keywords = " ".join(keywords.split())
                 
-                # Step 2: Search transcripts (Hybrid)
-                yield f"data: {json.dumps({'type': 'status', 'message': f'กำลังวิเคราะห์ความหมายและค้นหา...'}, ensure_ascii=False)}\n\n"
+                # Step 2: Search transcripts (True Hybrid: FTS + Vector)
+                yield f"data: {json.dumps({'type': 'status', 'message': 'กำลังวิเคราะห์ความหมายและค้นหา...'}, ensure_ascii=False)}\n\n"
                 logger.info(f"RAG searching for keywords: {keywords}")
                 
-                # 1. FTS Search (fast indexed lookup)
+                # 1. FTS Search (exact multi-word first, then loose OR fallback with lower score cap)
                 fts_results = search_sqlite_fts(keywords, limit=5)
+                is_loose_fts = False
                 if not fts_results:
-                    words = [w for w in keywords.split() if len(w) > 1]
+                    words = [w for w in keywords.split() if len(w) > 2]
                     if words:
                         fts_results = search_sqlite_fts(words, limit=5)
+                        is_loose_fts = True
+                        for item in fts_results:
+                            item["max_score"] = min(item["max_score"], 72.0)
+                            for m in item["matches"]:
+                                m["score"] = min(m["score"], 72.0)
                 
-                # 2. Vector Search (Semantic) only when FTS returned 0 results
+                # 2. Vector Search (Semantic) — ALWAYS run when configured so vague/conceptual questions find the right clip
                 vector_results = []
                 voyage_key = os.environ.get("VOYAGE_API_KEY")
                 db_url = os.environ.get("TURSO_DATABASE_URL")
-                if voyage_key and db_url and "turso.io" in db_url and len(fts_results) == 0:
+                if voyage_key and db_url and "turso.io" in db_url:
                     try:
                         from backend.utils.youtube import generate_embeddings_voyage
                         from backend.utils.search_db import search_vector
                         query_embs = generate_embeddings_voyage([last_message], voyage_key)
                         if query_embs:
-                            vector_results = search_vector(query_embs[0], limit=5)
+                            raw_vec = search_vector(query_embs[0], limit=6)
+                            # Keep only reasonably relevant semantic matches (cosine similarity >= 65%)
+                            vector_results = [r for r in raw_vec if r.get("max_score", 0) >= 65.0]
                     except Exception as ve:
                         logger.error(f"Vector search in chat failed: {ve}")
                 
-                # Merge FTS and Vector (Hybrid)
+                # Merge FTS and Vector (Hybrid) — boost clips found by BOTH
                 merged_dict = {}
-                def add_to_merged(source_results):
+                def add_to_merged(source_results, source_name):
                     for item in source_results:
                         vid = item["video_id"]
                         if vid not in merged_dict:
-                            merged_dict[vid] = item
+                            merged_dict[vid] = dict(item)
+                            merged_dict[vid]["matches"] = list(item["matches"])
+                            merged_dict[vid]["_sources"] = {source_name}
                         else:
                             merged_dict[vid]["matches"].extend(item["matches"])
-                            merged_dict[vid]["max_score"] = max(merged_dict[vid]["max_score"], item["max_score"])
+                            merged_dict[vid]["_sources"].add(source_name)
+                            merged_dict[vid]["max_score"] = max(merged_dict[vid]["max_score"], item["max_score"]) + 12.0
                 
-                add_to_merged(fts_results)
-                add_to_merged(vector_results)
+                add_to_merged(fts_results, "fts")
+                add_to_merged(vector_results, "vector")
                 
                 combined_results = list(merged_dict.values())
+                for item in combined_results:
+                    item.pop("_sources", None)
                 combined_results.sort(key=lambda x: x["max_score"], reverse=True)
                 top_matches = combined_results[:5]
                 context_text = ""
@@ -1016,22 +1040,26 @@ def chat():
 {context_text}
 
 === กฎเหล็กในการทำงานของคุณ ===
-1. **การผสมผสานข้อมูล (RAG)**: 
-   - หากใน 'คลังสมอง' มีเนื้อหาที่ตรงกับคำถาม ให้อธิบายเนื้อหานั้นออกมาอย่างลื่นไหล และต้องให้เครดิตเสมอแบบเนียนๆ เช่น "เรื่องนี้มีคำตอบชัดเจนเลยครับ ในคลิปที่ชื่อว่า [ชื่อคลิป] ช่วงนาทีที่ X:XX อาจารย์ได้อธิบายไว้ว่า..."
+1. **การคัดกรองความเกี่ยวข้อง (สำคัญที่สุด! ห้ามตอบนอกเรื่องเด็ดขาด)**:
+   - **ต้องตอบให้ตรงกับคำถามล่าสุดของผู้ใช้เสมอ!**
+   - ก่อนหยิบข้อมูลจาก 'คลังสมอง' มาตอบ ให้ตรวจสอบก่อนว่าเนื้อหาซับไตเติ้ลนั้น **พูดถึงเรื่องเดียวกับคำถามของผู้ใช้จริงๆ หรือไม่**
+   - หากซับไตเติ้ลที่ค้นมาเป็น **คนละเรื่องกับคำถาม** (เช่น ผู้ใช้ถามเรื่องเวลาละหมาดของอิบนุตัยมียะ แต่ซับไตเติ้ลพูดเรื่องลางร้ายหรือเรื่องอื่นที่ไม่เกี่ยว) **ห้ามหยิบคลิปที่ไม่เกี่ยวนั้นมาตอบหรืออ้างอิงเด็ดขาด!** ให้ถือว่าไม่พบคลิปที่ตรงประเด็น แล้วข้ามไปทำตามข้อ 2 แทน
+
+2. **การผสมผสานข้อมูล (RAG) เมื่อคลิปตรงประเด็น**:
+   - หากใน 'คลังสมอง' มีเนื้อหาที่ **ตรงกับคำถามจริงๆ** ให้อธิบายเนื้อหานั้นอย่างลื่นไหล และให้เครดิตแบบเนียนๆ เช่น "เรื่องนี้มีคำตอบชัดเจนเลยครับ ในคลิปที่ชื่อว่า [ชื่อคลิป] ช่วงนาทีที่ X:XX อาจารย์ได้อธิบายไว้ว่า..."
    - **ห้ามพิมพ์รหัสวิดีโอ (Video ID) ออกมาเด็ดขาด!** ให้เรียกชื่อคลิปตรงๆ ให้มนุษย์อ่านเข้าใจง่าย
 
-2. **เมื่อคลังสมองไม่มีข้อมูล**:
-   - ห้ามตอบทื่อๆ ว่า "ไม่พบข้อมูล" เด็ดขาด! 
-   - ให้คุณดึง 'ความรู้อันมหาศาลในตัวคุณเอง' ออกมาตอบอย่างละเอียดและฉลาดที่สุด พร้อมอธิบายด้วยความมั่นใจ 
-   - จากนั้นค่อยบอกทิ้งท้ายแบบเนียนๆ ว่า "(ปล. ตอนนี้ผมยังหาคลิปของอาจารย์ที่พูดเรื่องนี้แบบเป๊ะๆ ไม่เจอ เลยขออนุญาตใช้ความรู้ส่วนตัวอธิบายให้ฟังก่อนนะครับ 😊)"
+3. **เมื่อคลังสมองไม่มีคลิปที่ตรงกับคำถาม**:
+   - ห้ามตอบทื่อๆ ว่า "ไม่พบข้อมูล" และห้ามฝืนตอบเรื่องจากคลิปที่ไม่เกี่ยวข้อง!
+   - ให้ใช้ความรู้หลักการอิสลามที่ถูกต้องตอบให้ **ตรงประเด็นคำถามของผู้ใช้** อย่างชัดเจนและละเอียด
+   - จากนั้นบอกทิ้งท้ายแบบเนียนๆ ว่า "(ปล. ตอนนี้ผมยังหาคลิปของอาจารย์ที่พูดถึงประเด็นนี้แบบตรงๆ ไม่เจอ เลยขออธิบายจากหลักวิชาการให้ก่อนนะครับ 😊)"
 
-3. **เทคนิคการคุยแบบมนุษย์ (Human-like)**:
-   - ใช้คำเชื่อมที่ดูเป็นธรรมชาติ (เช่น "อ๋อเข้าใจแล้วครับ", "จริงๆ แล้วเรื่องนี้ลึกซึ้งมากครับ", "เปรียบเทียบง่ายๆ คือ...") 
-   - ใช้ภาษาที่สุภาพและลึกซึ้ง แต่ไม่เป็นทางการจนแข็งทื่อ
-   - ห้ามใช้ Markdown แบบหัวข้อ (#) หรือตัวหนา (**) ที่ดูเป็นหุ่นยนต์ ให้ใช้วิธีเว้นวรรคและขึ้นบรรทัดใหม่ในการจัดหน้าเว็บให้อ่านง่ายสบายตา
+4. **เทคนิคการคุยแบบมนุษย์ (Human-like)**:
+   - ใช้คำเชื่อมที่ดูเป็นธรรมชาติ สุภาพ อ่านง่าย ไม่แข็งทื่อ
+   - ห้ามใช้ Markdown แบบหัวข้อ (#) หรือตัวหนา (**) ที่ดูเป็นหุ่นยนต์ ให้ใช้วิธีเว้นวรรคและขึ้นบรรทัดใหม่ให้อ่านง่ายสบายตา
 
-4. **ความถูกต้องทางศาสนา**: 
-   - ทุกคำตอบต้องอิงตามหลักการอิสลามที่ถูกต้อง ห้ามแต่งเติมหลักการเองเด็ดขาด
+5. **ความถูกต้องทางศาสนา**:
+   - ทุกคำตอบต้องอิงตามหลักการอิสลามที่ถูกต้อง ห้ามแต่งเติมหลักการหรือแต่งคำพูดของอุละมาอ์เองเด็ดขาด
 """
                 
                 final_messages = [{"role": "system", "content": system_prompt}]
