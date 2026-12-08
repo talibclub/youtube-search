@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import useLocalStorage from "./hooks/useLocalStorage";
 import { ChatInterface } from "./components/ChatInterface";
 
@@ -152,7 +152,13 @@ export function App() {
   const [dashboardSearchText, setDashboardSearchText] = useState<string>("");
   const [transcriptionStatus, setTranscriptionStatus] = useState<TranscriptionStatus | null>(null);
   const [filterType, setFilterType] = useState<"all" | "transcribed" | "pending">("all");
-  const [syncProgress, setSyncProgress] = useState<{ current: number; total: number } | null>(null);
+  const [syncProgress, setSyncProgress] = useState<{
+    current: number;
+    total: number;
+    success: number;
+    failed: number;
+  } | null>(null);
+  const syncAbortRef = useRef<boolean>(false);
 
   useEffect(() => {
     fetchVideos(channelName);
@@ -573,23 +579,28 @@ export function App() {
       return;
     }
 
-    let tokenToUse = ADMIN_SECRET;
+    let tokenToUse = ADMIN_SECRET || sessionStorage.getItem("admin_secret_token") || "";
     if (!tokenToUse) {
-      const userInput = prompt("กรุณาใส่รหัสผ่าน Admin Secret เพื่อดำเนินการต่อ:");
+      const userInput = prompt("กรุณาใส่รหัสผ่าน Admin Secret (ที่ตั้งไว้ใน Vercel Environment Variables):");
       if (!userInput) return;
-      tokenToUse = userInput;
+      tokenToUse = userInput.trim();
     }
 
+    syncAbortRef.current = false;
     setLoading(true);
-    setSyncProgress({ current: 0, total: pendingVideos.length });
+    setSyncProgress({ current: 0, total: pendingVideos.length, success: 0, failed: 0 });
     let successCount = 0;
     let failedCount = 0;
-    const batchSize = 8;
+    const batchSize = 5;
 
     try {
       for (let i = 0; i < pendingVideos.length; i += batchSize) {
+        if (syncAbortRef.current) {
+          addToast(`หยุดการซิงค์แล้ว (สำเร็จ ${successCount} คลิป)`);
+          break;
+        }
         const batchIds = pendingVideos.slice(i, i + batchSize).map((v) => v.id);
-        setSyncProgress({ current: i, total: pendingVideos.length });
+        setSyncProgress({ current: i, total: pendingVideos.length, success: successCount, failed: failedCount });
 
         const response = await fetch(`${API_BASE}/api/bulk-sync-cc`, {
           method: "POST",
@@ -601,23 +612,33 @@ export function App() {
         });
 
         if (response.ok) {
+          sessionStorage.setItem("admin_secret_token", tokenToUse);
           const data = await response.json();
           successCount += data.success || 0;
           failedCount += data.failed || 0;
+          setSyncProgress({
+            current: Math.min(i + batchIds.length, pendingVideos.length),
+            total: pendingVideos.length,
+            success: successCount,
+            failed: failedCount,
+          });
         } else {
           if (response.status === 401) {
-            addToast("รหัสผ่าน Admin ไม่ถูกต้อง", "error");
+            sessionStorage.removeItem("admin_secret_token");
+            addToast("รหัสผ่าน Admin ไม่ถูกต้อง (เช็ก ADMIN_SECRET ใน Vercel Settings)", "error");
             break;
           }
           failedCount += batchIds.length;
         }
 
-        if (i + batchSize < pendingVideos.length) {
-          await new Promise((r) => setTimeout(r, 1000));
+        if (i + batchSize < pendingVideos.length && !syncAbortRef.current) {
+          await new Promise((r) => setTimeout(r, 800));
         }
       }
-      addToast(`ซิงค์เสร็จสิ้น สำเร็จ ${successCount} คลิป (ไม่พบ CC ${failedCount} คลิป)`);
-      fetchStats();
+      if (!syncAbortRef.current) {
+        addToast(`ซิงค์เสร็จสิ้น สำเร็จ ${successCount} คลิป (ไม่พบ CC ${failedCount} คลิป)`);
+      }
+      fetchStats(true);
     } catch (err: any) {
       addToast(err.message || "การซิงค์ขัดข้อง", "error");
     } finally {
@@ -1270,8 +1291,17 @@ export function App() {
             </div>
 
             {syncProgress && (
-              <div style={{ marginTop: "0.85rem", fontSize: "0.82rem", color: "var(--accent)" }}>
-                กำลังซิงค์ CC: {syncProgress.current}/{syncProgress.total} คลิป...
+              <div style={{ marginTop: "0.85rem", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem", fontSize: "0.82rem", color: "var(--accent)" }}>
+                <span>
+                  กำลังซิงค์ CC: {syncProgress.current}/{syncProgress.total} คลิป (สำเร็จ {syncProgress.success} • ไม่พบ CC {syncProgress.failed})
+                </span>
+                <button
+                  type="button"
+                  className="action-btn"
+                  onClick={() => { syncAbortRef.current = true; }}
+                >
+                  หยุดซิงค์
+                </button>
               </div>
             )}
           </div>

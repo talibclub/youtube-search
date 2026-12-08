@@ -801,7 +801,9 @@ def bulk_sync_cc():
     """
     auth_header = request.headers.get("Authorization")
     if not auth_header or auth_header != f"Bearer {Config.ADMIN_SECRET}":
-        return jsonify({"error": "Unauthorized. Invalid Admin Token."}), 401
+        return jsonify({
+            "error": "รหัสผ่าน Admin ไม่ถูกต้อง (กรุณาตรวจสอบตัวแปร ADMIN_SECRET ใน Vercel Settings)"
+        }), 401
 
     data = request.get_json() or {}
     video_ids = data.get("video_ids", [])
@@ -815,30 +817,47 @@ def bulk_sync_cc():
         
         # Get existing transcribed IDs to skip
         stats = get_db_stats()
-        existing_ids = set(stats.get("transcribed_ids", []))
+        existing_ids = set(stats.get("transcribed_ids") or [])
         
         success = 0
         failed = 0
         skipped = 0
         
-        # Limit to 8 per request to prevent Vercel 10s timeout
-        video_ids = video_ids[:8] 
+        # Limit to 5 per request to prevent Vercel 10s timeout
+        video_ids = video_ids[:5]
         
         for vid in video_ids:
             if vid in existing_ids:
                 skipped += 1
                 continue
                 
+            transcript = None
             try:
-                raw_transcript = YouTubeTranscriptApi.get_transcript(vid, languages=['th'])
-                # Format to our schema
-                transcript = [{"text": s["text"], "start": s["start"], "duration": s["duration"]} for s in raw_transcript]
-                # Save to Turso using Batch write
+                raw_transcript = YouTubeTranscriptApi.get_transcript(vid, languages=['th', 'th-TH', 'en'])
+                transcript = [
+                    {
+                        "text": s["text"] if isinstance(s, dict) else s.text,
+                        "start": s["start"] if isinstance(s, dict) else s.start,
+                        "duration": s["duration"] if isinstance(s, dict) else s.duration,
+                    }
+                    for s in raw_transcript
+                ]
+            except Exception as e:
+                logger.info(f"Direct CC fetch failed for {vid}: {str(e)}")
+                # Fallback to public transcript API when Vercel IP is blocked by YouTube
+                try:
+                    transcript = youtube_client._fetch_via_public_api(vid)
+                except Exception as pub_e:
+                    logger.info(f"Public API CC fetch failed for {vid}: {str(pub_e)}")
+
+            if transcript:
                 save_transcript_to_sqlite(vid, transcript)
                 success += 1
-            except Exception as e:
-                logger.info(f"CC Sync failed for {vid} (Maybe no CC): {str(e)}")
+            else:
                 failed += 1
+
+        if success > 0:
+            get_db_stats(force_refresh=True)
                 
         return jsonify({
             "success": success,
