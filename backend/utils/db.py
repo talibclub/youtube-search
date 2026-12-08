@@ -79,6 +79,17 @@ class DatabaseManager:
 
     def get_document(self, collection: str, doc_id: str) -> Optional[Any]:
         """Gets a document from Firestore or falls back to local cache."""
+        # For large channel_videos lists (>1MB exceeds Firestore doc limit), prefer local writable/bundled cache first
+        if collection == "channel_videos":
+            for local_path in self._get_local_paths(collection, doc_id):
+                if os.path.exists(local_path):
+                    try:
+                        with gzip.open(local_path, "rt", encoding="utf-8") as f:
+                            logger.info(f"Retrieved {doc_id} from local cache ({collection})")
+                            return json.load(f)
+                    except Exception as e:
+                        logger.error(f"Local cache read error for {doc_id} in {local_path}: {str(e)}")
+
         if self.use_firebase and self.db:
             try:
                 doc_ref = self.db.collection(collection).document(doc_id)

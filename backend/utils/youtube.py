@@ -287,7 +287,8 @@ class YouTubeClient:
     def fetch_channel_videos(self, channel_name: str, limit: int = 5000) -> List[Dict[str, Any]]:
         """
         Fetches the latest videos of a channel name / handle.
-        Attempts to resolve handle -> scrape/API -> fallback.
+        Uses incremental YouTube API updates on top of cached data so new videos
+        appear automatically without timing out on Vercel.
         """
         # Clean the input
         channel_name = channel_name.strip()
@@ -298,17 +299,21 @@ class YouTubeClient:
         
         if cached_data and self.api_key:
             try:
-                # Do a quick check for the single latest video on YouTube
-                latest_yt = self._fetch_via_api(channel_name, limit=1)
-                if latest_yt and cached_data:
-                    latest_yt_id = latest_yt[0]["id"]
-                    latest_cached_id = cached_data[0]["id"]
-                    if latest_yt_id == latest_cached_id:
-                        logger.info(f"Cache is up-to-date for {channel_name}. Returning Firestore cache.")
-                        return cached_data
-                    logger.info(f"New video detected ({latest_yt_id} vs {latest_cached_id}). Refreshing cache...")
+                existing_ids = {v["id"] for v in cached_data if v.get("id")}
+                new_videos = self._fetch_new_via_api(channel_name, existing_ids, max_pages=10)
+                if new_videos:
+                    merged = new_videos + cached_data
+                    merged = merged[:limit]
+                    logger.info(f"Incremental update for {channel_name}: +{len(new_videos)} new videos (total {len(merged)})")
+                    try:
+                        self.db_manager.set_document("channel_videos", cache_key, merged)
+                    except Exception as save_err:
+                        logger.warning(f"Could not persist updated channel cache: {save_err}")
+                    return merged
+                logger.info(f"Cache is up-to-date for {channel_name} ({len(cached_data)} videos).")
+                return cached_data
             except Exception as e:
-                logger.warning(f"Error checking cache freshness: {str(e)}. Returning cache directly.")
+                logger.warning(f"Error checking incremental cache freshness: {str(e)}. Returning cache directly.")
                 return cached_data
         elif cached_data:
             logger.info(f"Returning cached videos list for {channel_name} (no API Key available for freshness check)")
@@ -343,18 +348,14 @@ class YouTubeClient:
         return videos
 
 
-    def _fetch_via_api(self, channel_name: str, limit: int) -> List[Dict[str, Any]]:
-        # Handle handles like @AssabiqoonPublisher
+    def _resolve_uploads_playlist_id(self, channel_name: str) -> str:
         handle = channel_name if channel_name.startswith("@") else f"@{channel_name}"
-        
-        # 1. Resolve handle to Channel ID
         url = f"https://www.googleapis.com/youtube/v3/channels?part=snippet,contentDetails&forHandle={handle}&key={self.api_key}"
         r = requests.get(url, timeout=5)
         r.raise_for_status()
         data = r.json()
-        
+
         if not data.get("items"):
-            # Try searching for channel if handle lookup fails
             search_url = f"https://www.googleapis.com/youtube/v3/search?part=snippet&q={channel_name}&type=channel&key={self.api_key}"
             r_search = requests.get(search_url, timeout=5)
             r_search.raise_for_status()
@@ -362,13 +363,58 @@ class YouTubeClient:
             if not search_data.get("items"):
                 raise ValueError("Channel not found via YouTube API")
             channel_id = search_data["items"][0]["id"]["channelId"]
-            # Get content details for uploads playlist
             url = f"https://www.googleapis.com/youtube/v3/channels?part=contentDetails&id={channel_id}&key={self.api_key}"
             r = requests.get(url, timeout=5)
+            r.raise_for_status()
             data = r.json()
-            
+
         channel_item = data["items"][0]
-        uploads_playlist_id = channel_item["contentDetails"]["relatedPlaylists"]["uploads"]
+        return channel_item["contentDetails"]["relatedPlaylists"]["uploads"]
+
+    def _fetch_new_via_api(self, channel_name: str, existing_ids: set, max_pages: int = 10) -> List[Dict[str, Any]]:
+        """Fetch only newly uploaded videos until hitting an already-cached video ID."""
+        uploads_playlist_id = self._resolve_uploads_playlist_id(channel_name)
+        new_videos = []
+        seen_new = set()
+        next_page_token = ""
+
+        for _ in range(max_pages):
+            playlist_url = (
+                f"https://www.googleapis.com/youtube/v3/playlistItems"
+                f"?part=snippet&playlistId={uploads_playlist_id}&maxResults=50"
+                f"&pageToken={next_page_token}&key={self.api_key}"
+            )
+            pr = requests.get(playlist_url, timeout=5)
+            pr.raise_for_status()
+            pdata = pr.json()
+
+            hit_existing = False
+            for item in pdata.get("items", []):
+                snippet = item["snippet"]
+                video_id = snippet["resourceId"]["videoId"]
+                if video_id in existing_ids:
+                    hit_existing = True
+                    break
+                if video_id in seen_new:
+                    continue
+                seen_new.add(video_id)
+                new_videos.append({
+                    "id": video_id,
+                    "title": snippet["title"],
+                    "published_at": snippet["publishedAt"],
+                    "thumbnail": snippet.get("thumbnails", {}).get("medium", {}).get("url", f"https://img.youtube.com/vi/{video_id}/mqdefault.jpg")
+                })
+
+            if hit_existing:
+                break
+            next_page_token = pdata.get("nextPageToken")
+            if not next_page_token:
+                break
+
+        return new_videos
+
+    def _fetch_via_api(self, channel_name: str, limit: int) -> List[Dict[str, Any]]:
+        uploads_playlist_id = self._resolve_uploads_playlist_id(channel_name)
         
         # 2. Get playlist items
         videos = []
