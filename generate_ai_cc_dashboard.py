@@ -224,10 +224,11 @@ def transcribe_with_groq_direct(send_path, groq_api_key, progress=None, task_id=
                 mime = "audio/mp4" if ext in [".m4a", ".mp4"] else "audio/mpeg" if ext == ".mp3" else "audio/webm" if ext == ".webm" else "application/octet-stream"
                 files = {"file": (filename, f, mime)}
                 data = {
-                    "model": "whisper-large-v3-turbo",
+                    "model": "whisper-large-v3",
                     "response_format": "verbose_json",
                     "language": "th",
-                    "prompt": "การบรรยายศาสนาอิสลามภาษาไทยผสมคำศัพท์ภาษาอาหรับ เช่น อัลลอฮ์ เราะซูล ซุนนะฮ์ หะดีษ อะกีดะฮ์ เตาฮีด บิดอะฮ์ ฟิกฮ์ ดุอาอ์ สะลัฟ อัลกุรอาน ศอฮาบะฮ์ อิคลาศ รอมฎอน ละหมาด บิสมิลลาฮ์",
+                    "temperature": "0",
+                    "prompt": "การบรรยายศาสนาอิสลามภาษาไทยผสมคำศัพท์ภาษาอาหรับ เช่น อัลลอฮ์ เราะซูล ซุนนะฮ์ หะดีษ อะกีดะฮ์ เตาฮีด บิดอะฮ์ ฟิกฮ์ ดุอาอ์ สะลัฟ อัลกุรอาน ศอฮาบะฮ์ อิคลาศ รอมฎอน ละหมาด บิสมิลลาฮ์ บนู่อิสรออีล อิบนุตัยมียะฮ์",
                 }
                 response = requests.post(url, headers=headers, files=files, data=data, timeout=300)
 
@@ -264,6 +265,66 @@ def transcribe_with_groq_direct(send_path, groq_api_key, progress=None, task_id=
                 "speaker": None
             })
     return transcript
+
+
+def proofread_transcript_with_gemini(transcript, gemini_client, progress=None, task_id=None, batch_size=80):
+    """Post-process raw Whisper Thai+Arabic transcript using Gemini to fix hallucinations,
+    stray Arabic/Latin characters glued into Thai words, and repeated-character glitches
+    while strictly preserving exact segment indices and timestamps.
+    """
+    if not transcript or not gemini_client or not types:
+        return transcript
+
+    cleaned = [dict(seg) for seg in transcript]
+    proofread_models = ["gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"]
+    total_batches = (len(cleaned) + batch_size - 1) // batch_size
+
+    for b_idx in range(total_batches):
+        start_i = b_idx * batch_size
+        end_i = min(start_i + batch_size, len(cleaned))
+        if progress and task_id is not None:
+            progress.update(task_id, description=f"[cyan]✨ Proofread {b_idx+1}/{total_batches}...[/cyan]")
+
+        lines = [f"[{i}] {cleaned[i]['text']}" for i in range(start_i, end_i)]
+        prompt = (
+            "คุณคือผู้เชี่ยวชาญตรวจแก้คำบรรยาย (Subtitle Proofreader) ภาษาไทยสำหรับคลิปบรรยายศาสนาอิสลาม\n"
+            "ข้อความด้านล่างถอดมาจากเสียงด้วย Whisper จึงอาจมีคำเพี้ยน ตัวอักษรอาหรับ/อังกฤษปนติดคำไทย "
+            "(เช่น 'บนู่อิสรออีف' -> 'บนู่อิสรออีล', 'PH,') หรือพยัญชนะซ้ำหลอน (เช่น 'กลุ่มกกก', 'แตกเป็นเมรุกกิกกุมคีรกกกค์', 'แตกเยค' -> 'แตกแยก')\n"
+            "กติกาสำคัญ:\n"
+            "1. แก้เฉพาะคำผิด ตัวอักษรเพี้ยน อักษรอาหรับ/อังกฤษที่ปนผิดที่ และคำหลอนซ้ำ ให้เป็นภาษาไทยที่ถูกต้องตามบริบทอิสลาม\n"
+            "2. ใช้การทับศัพท์อิสลามมาตรฐาน เช่น อัลลอฮ์, เราะซูล, ซุนนะฮ์, หะดีษ, อะกีดะฮ์, เตาฮีด, บิดอะฮ์, ฟิกฮ์, สะลัฟ, ศอฮาบะฮ์, บนู่อิสรออีล, อิบนุตัยมียะฮ์\n"
+            "3. ห้ามย่อ ห้ามรวมบรรทัด และห้ามตัดบรรทัดทิ้ง ต้องส่งคืนครบทุกหมายเลขในรูปแบบเดิมเป๊ะๆ คือ:\n"
+            "[หมายเลข] ข้อความที่แก้แล้ว\n"
+            "4. ตอบเฉพาะบรรทัด [หมายเลข] ข้อความ เท่านั้น ห้ามอธิบายเพิ่มเติม\n\n"
+            + "\n".join(lines)
+        )
+
+        resp_text = None
+        for model_name in proofread_models:
+            try:
+                resp = gemini_client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(temperature=0.1),
+                )
+                resp_text = (getattr(resp, "text", None) or "").strip()
+                if resp_text:
+                    break
+            except Exception:
+                continue
+
+        if not resp_text:
+            continue
+
+        for raw_line in resp_text.splitlines():
+            m = re.match(r"^\s*\[(\d+)\]\s*(.+?)\s*$", raw_line)
+            if m:
+                idx = int(m.group(1))
+                new_text = m.group(2).strip()
+                if start_i <= idx < end_i and new_text:
+                    cleaned[idx]["text"] = new_text
+
+    return cleaned
 
 def transcribe_with_groq(audio_path, groq_api_key, temp_dir, progress=None, task_id=None):
     """Primary: Transcribe using Groq Whisper.
@@ -514,7 +575,7 @@ def main():
     console.print(Panel.fit(
         "[bold cyan]🚀 Assabiqoon AI Transcription (Terminal)[/bold cyan]\n"
         "[dim]────────────────────────────────────────────────[/dim]\n"
-        f" 🥇 [bold green]Primary:[/bold green]  {'Groq Whisper large-v3-turbo 🟢' if groq_api_key else '❌ Not configured'}\n"
+        f" 🥇 [bold green]Primary:[/bold green]  {'Groq Whisper large-v3 + Gemini Proofread 🟢' if groq_api_key else '❌ Not configured'}\n"
         f"      🥈 [bold blue]Fallback:[/bold blue] {'Gemini 2.0 Flash 🔵' if gemini_client else '❌ Not configured'}\n"
         "[dim]────────────────────────────────────────────────[/dim]\n"
         "🎨 [bold yellow]ดูความคืบหน้าแบบการ์ตูนสดใสได้ที่:[/bold yellow] [bold underline white]http://localhost:5173[/bold underline white] ✨",
@@ -705,6 +766,13 @@ def main():
                     except:
                         pass
                 continue
+
+            # ── Step 2.5: Gemini Proofread (clean Whisper typos / script-mixing) ──
+            if transcript and used_engine == "Groq" and gemini_client:
+                try:
+                    transcript = proofread_transcript_with_gemini(transcript, gemini_client, progress, status_task)
+                except Exception as pe:
+                    progress.console.print(f"  [yellow]⚠️ Proofread skipped: {str(pe)[:80]}[/yellow]")
 
             # ── Step 3: Save to Database ──
             progress.update(status_task, description="[blue]💾 Saving...[/blue]")

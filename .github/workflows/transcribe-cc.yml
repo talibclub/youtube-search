@@ -19,6 +19,8 @@ jobs:
   transcribe-and-polish:
     runs-on: ubuntu-latest
     timeout-minutes: 110
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -49,6 +51,36 @@ jobs:
             echo "$YOUTUBE_COOKIES_B64" | base64 -d > cookies.txt
           fi
 
+      - name: Step 0 - Auto-Sync New YouTube Videos to Channel Cache
+        env:
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+        run: |
+          python -c "
+          import gzip, json
+          from backend.config import Config
+          from backend.utils.youtube import YouTubeClient
+          if not Config.YOUTUBE_API_KEY:
+              print('No YOUTUBE_API_KEY, skipping channel sync.')
+              raise SystemExit(0)
+          path = 'backend/cache/channel_videos/channel_videos__AssabiqoonPublisher_5000.json.gz'
+          old_vids = json.load(gzip.open(path, 'rt', encoding='utf-8'))
+          yt = YouTubeClient(api_key=Config.YOUTUBE_API_KEY)
+          new_vids = yt.fetch_channel_videos('@AssabiqoonPublisher', limit=5000)
+          if len(new_vids) > len(old_vids) or (new_vids and old_vids and new_vids[0]['id'] != old_vids[0]['id']):
+              with gzip.open(path, 'wt', encoding='utf-8') as f:
+                  json.dump(new_vids, f, ensure_ascii=False, separators=(',', ':'))
+              print(f'Synced new videos: {len(old_vids)} -> {len(new_vids)}')
+          else:
+              print(f'Channel cache already up to date ({len(old_vids)} videos).')
+          "
+          if ! git diff --quiet backend/cache/channel_videos/channel_videos__AssabiqoonPublisher_5000.json.gz; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add backend/cache/channel_videos/channel_videos__AssabiqoonPublisher_5000.json.gz
+            git commit -m "chore(auto-sync): update channel video list from YouTube"
+            git push
+          fi
+
       - name: Step 1 - Auto-Transcribe New & Missing CC Videos
         env:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
@@ -70,3 +102,11 @@ jobs:
         run: |
           LIMIT="${{ github.event.inputs.polish_limit || '50' }}"
           python -u auto_polish_drafts.py --limit "$LIMIT" --workers 4
+
+      - name: Step 3 - Auto-Repair Corrupted Whisper Transcripts (10 per run)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: |
+          python -u clean_corrupted_transcripts.py --limit 10
