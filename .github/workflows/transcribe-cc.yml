@@ -41,11 +41,12 @@ jobs:
           pip install -r backend/requirements.txt
 
       - name: Restore YouTube cookies (if provided)
-        if: ${{ secrets.YOUTUBE_COOKIES_B64 != '' }}
         env:
           YOUTUBE_COOKIES_B64: ${{ secrets.YOUTUBE_COOKIES_B64 }}
         run: |
-          echo "$YOUTUBE_COOKIES_B64" | base64 -d > cookies.txt
+          if [ -n "$YOUTUBE_COOKIES_B64" ]; then
+            echo "$YOUTUBE_COOKIES_B64" | base64 -d > cookies.txt
+          fi
 
       - name: Step 1 - Auto-Transcribe New & Missing CC Videos
         env:
