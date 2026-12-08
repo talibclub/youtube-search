@@ -48,6 +48,10 @@ interface StatsData {
   transcribed_count: number;
   total_videos?: number;
   transcribed_ids: string[];
+  book_draft_count?: number;
+  embedded_count?: number;
+  total_segments?: number;
+  db_mode?: string;
 }
 
 interface TranscriptionStatus {
@@ -209,10 +213,13 @@ export function App() {
     return `คาดว่าจะเสร็จในอีกประมาณ ${m} นาที`;
   };
 
-  const fetchStats = async () => {
+  const fetchStats = async (force = false) => {
     setStatsLoading(true);
     try {
-      const response = await fetch(`${API_BASE}/api/transcription-stats`);
+      const url = force
+        ? `${API_BASE}/api/transcription-stats?force=1`
+        : `${API_BASE}/api/transcription-stats`;
+      const response = await fetch(url);
       if (!response.ok) throw new Error("ไม่สามารถดึงข้อมูลสถิติได้");
       const data = await response.json();
       setStats(data);
@@ -1243,10 +1250,13 @@ export function App() {
                 <button
                   type="button"
                   className="action-btn"
-                  onClick={fetchStats}
-                  disabled={statsLoading}
+                  onClick={() => {
+                    fetchVideos(channelName);
+                    fetchStats(true);
+                  }}
+                  disabled={statsLoading || videosLoading}
                 >
-                  {statsLoading ? "กำลังอัปเดต..." : "รีเฟรช"}
+                  {statsLoading || videosLoading ? "กำลังอัปเดต..." : "รีเฟรชทั้งหมด"}
                 </button>
                 <button
                   type="button"
@@ -1264,6 +1274,89 @@ export function App() {
                 กำลังซิงค์ CC: {syncProgress.current}/{syncProgress.total} คลิป...
               </div>
             )}
+          </div>
+
+          <div className="card-box">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.85rem", flexWrap: "wrap", gap: "0.5rem" }}>
+              <h3 style={{ fontSize: "0.96rem", fontWeight: 600, margin: 0 }}>
+                สถานะหลังบ้าน & ความคืบหน้าแต่ละระบบ (Admin)
+              </h3>
+              <span style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>
+                ฐานข้อมูล: {stats?.db_mode === "turso_cloud" ? "Turso Cloud 🟢" : "Local SQLite"}
+                {videos[0]?.published_at ? ` • คลิปล่าสุด: ${videos[0].published_at.slice(0, 10)}` : ""}
+              </span>
+            </div>
+
+            {(() => {
+              const draftCount = stats?.book_draft_count ?? 0;
+              const embCount = stats?.embedded_count ?? 0;
+              const segCount = stats?.total_segments ?? 0;
+
+              const ccRemain = Math.max(0, videos.length - transcribedCount);
+              const ccEstHours = Math.ceil(ccRemain / 40) * 2;
+              const ccEstDays = (ccEstHours / 24).toFixed(1);
+
+              const draftPct = transcribedCount > 0 ? Math.min(100, (draftCount / transcribedCount) * 100) : 0;
+              const draftRemain = Math.max(0, transcribedCount - draftCount);
+
+              const embPct = transcribedCount > 0 ? Math.min(100, (embCount / transcribedCount) * 100) : 0;
+              const embRemain = Math.max(0, transcribedCount - embCount);
+
+              return (
+                <div style={{ display: "flex", flexDirection: "column", gap: "0.9rem" }}>
+                  <div>
+                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.84rem", marginBottom: "0.25rem" }}>
+                      <span>1. ถอดคำบรรยาย (CC / Transcripts)</span>
+                      <span style={{ fontWeight: 600 }}>
+                        {transcribedCount.toLocaleString()} / {videos.length.toLocaleString()} คลิป ({progressPercent.toFixed(1)}%)
+                      </span>
+                    </div>
+                    <div className="progress-track">
+                      <div className="progress-fill" style={{ width: `${progressPercent}%` }} />
+                    </div>
+                    <div style={{ fontSize: "0.76rem", color: "var(--text-muted)", marginTop: "0.2rem" }}>
+                      {ccRemain > 0
+                        ? `เหลืออีก ${ccRemain.toLocaleString()} คลิป • คาดว่าจะครบ 100% ใน ~${ccEstDays} วัน (GitHub Actions ถอดอัตโนมัติ ~40 คลิป ทุก 2 ชม.)`
+                        : "ถอดคำบรรยายครบทุกคลิปแล้ว!"}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.84rem", marginBottom: "0.25rem" }}>
+                      <span>2. ร่างหนังสือ & เกลาภาษา (Book Drafts)</span>
+                      <span style={{ fontWeight: 600 }}>
+                        {draftCount.toLocaleString()} / {transcribedCount.toLocaleString()} คลิป ({draftPct.toFixed(1)}%)
+                      </span>
+                    </div>
+                    <div className="progress-track">
+                      <div className="progress-fill" style={{ width: `${draftPct}%`, background: "#0ea5e9" }} />
+                    </div>
+                    <div style={{ fontSize: "0.76rem", color: "var(--text-muted)", marginTop: "0.2rem" }}>
+                      {draftRemain > 0
+                        ? `เหลืออีก ${draftRemain.toLocaleString()} คลิปที่รอเกลาเป็นฉบับหนังสือ (อัตโนมัติรอบละ 50 คลิป)`
+                        : "เกลาเป็นร่างหนังสือครบทุกคลิปที่มีซับแล้ว"}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.84rem", marginBottom: "0.25rem" }}>
+                      <span>3. ดัชนีค้นหาเชิงความหมาย (AI Vector Search)</span>
+                      <span style={{ fontWeight: 600 }}>
+                        {embCount.toLocaleString()} / {transcribedCount.toLocaleString()} คลิป ({embPct.toFixed(1)}%)
+                      </span>
+                    </div>
+                    <div className="progress-track">
+                      <div className="progress-fill" style={{ width: `${embPct}%`, background: "#8b5cf6" }} />
+                    </div>
+                    <div style={{ fontSize: "0.76rem", color: "var(--text-muted)", marginTop: "0.2rem" }}>
+                      {embRemain > 0
+                        ? `เหลืออีก ${embRemain.toLocaleString()} คลิปที่ยังไม่ได้สร้าง Vector Embedding • ประโยคซับทั้งหมดในระบบ: ${segCount.toLocaleString()} บรรทัด`
+                        : `สร้าง Vector ครบแล้ว • ประโยคซับทั้งหมดในระบบ: ${segCount.toLocaleString()} บรรทัด`}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
 
           <div className="card-box">

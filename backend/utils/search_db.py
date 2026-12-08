@@ -399,13 +399,39 @@ def get_db_stats(force_refresh: bool = False) -> Dict[str, Any]:
         
         rs = client.execute("SELECT video_id FROM transcribed_videos")
         transcribed_ids = [row[0] for row in rs.rows]
+
+        book_draft_count = 0
+        try:
+            rs_drafts = client.execute("SELECT COUNT(*) FROM book_drafts")
+            book_draft_count = rs_drafts.rows[0][0]
+        except Exception:
+            pass
+
+        embedded_count = 0
+        try:
+            rs_emb = client.execute("SELECT COUNT(DISTINCT video_id) FROM transcript_embeddings")
+            embedded_count = rs_emb.rows[0][0]
+        except Exception:
+            pass
+
+        total_segments = 0
+        try:
+            rs_seg = client.execute("SELECT COUNT(*) FROM transcripts")
+            total_segments = rs_seg.rows[0][0]
+        except Exception:
+            pass
         
         client.close()
         
+        db_url = os.environ.get("TURSO_DATABASE_URL", "")
         result = {
             "total_videos": transcribed_count,
             "transcribed_count": transcribed_count,
-            "transcribed_ids": transcribed_ids
+            "transcribed_ids": transcribed_ids,
+            "book_draft_count": book_draft_count,
+            "embedded_count": embedded_count,
+            "total_segments": total_segments,
+            "db_mode": "turso_cloud" if (db_url and "turso.io" in db_url) else "local_sqlite",
         }
         
         # Cache for 5 minutes

@@ -96,7 +96,8 @@ def health():
 @app.route("/api/transcription-stats", methods=["GET"])
 def get_transcription_stats():
     from backend.utils.search_db import get_db_stats
-    stats = get_db_stats()
+    force = request.args.get("force") in ("1", "true", "yes")
+    stats = get_db_stats(force_refresh=force)
     return jsonify(stats), 200
 
 @app.route("/api/transcription-status", methods=["GET"])
