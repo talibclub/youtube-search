@@ -62,42 +62,113 @@ def normalize_text(text: str) -> str:
     return text.strip()
 
 ISLAMIC_SYNONYMS = {
-    "น้ำละหมาด": ["น้ำละหมาด", "อาบน้ำละหมาด", "วุฎูอ์", "วุฏู", "wudu", "wudhu"],
-    "ละหมาด": ["ละหมาด", "ซอลาต", "ศอลาต", "นมาซ", "solah", "namaz"],
-    "อิบาดะฮ์": ["อิบาดะฮ์", "อิบาดะห์", "อิบาดะฮฺ", "อิบาดะ", "ibadah", "worship"],
-    "อัลลอฮ์": ["อัลลอฮ์", "อัลลอฮฺ", "อัลเลาะฮ์", "อัลเลาะฮฺ", "allah"],
-    "ดุอาอ์": ["ดุอาอ์", "ดุอา", "ดุอาอฺ", "ดุอาห์", "duas", "dua"],
-    "ซิกิร": ["ซิกิร", "ซิกรุลลอฮ์", "ซิเกร", "ซิกิรฺ", "dhikr", "zikr"],
-    "ซุนนะฮ์": ["ซุนนะฮ์", "ซุนนะห์", "ซุนนะฮฺ", "สุนนะฮ์", "สุนัต", "sunnah"],
-    "หะดีษ": ["หะดีษ", "ฮะดีษ", "ฮะดีส", "หะดีส", "hadith"],
-    "สะลัฟ": ["สะลัฟ", "สลัฟ", "สะลัฟศอลิห์", "salaf"],
-    "อุลามาอ์": ["อุลามาอ์", "อุลามา", "อูลามะ", "อุลามาอฺ", "scholars", "ulama"],
-    "มุฮัมมัด": ["มุฮัมมัด", "โมฮัมหมัด", "มูฮัมหมัด", "muhammad"],
-    "สวรรค์": ["สวรรค์", "ญันนะฮ์", "ญันนะห์", "ญันนะฮฺ", "jannah"],
-    "นรก": ["นรก", "ญะฮันนัม", "ญะฮันนัม", "jahannam"],
+    "น้ำละหมาด": ["น้ำละหมาด", "อาบน้ำละหมาด", "วุฎูอ์", "วุฏู", "วุดู", "وضوء", "الوضوء", "wudu", "wudhu"],
+    "ละหมาด": ["ละหมาด", "ซอลาต", "ศอลาต", "นมาซ", "صلاة", "الصلاة", "solah", "salah", "salat", "namaz"],
+    "อิบาดะฮ์": ["อิบาดะฮ์", "อิบาดะห์", "อิบาดะฮฺ", "อิบาดะ", "عبادة", "العبادة", "ibadah", "worship"],
+    "อัลลอฮ์": ["อัลลอฮ์", "อัลลอฮฺ", "อัลเลาะฮ์", "อัลเลาะฮฺ", "الله", "allah"],
+    "ดุอาอ์": ["ดุอาอ์", "ดุอา", "ดุอาอฺ", "ดุอาห์", "دعاء", "الدعاء", "dua", "duas"],
+    "ซิกิร": ["ซิกิร", "ซิกรุลลอฮ์", "ซิเกร", "ซิกิรฺ", "ذكر", "الذكر", "dhikr", "zikr"],
+    "ซุนนะฮ์": ["ซุนนะฮ์", "ซุนนะห์", "ซุนนะฮฺ", "สุนนะฮ์", "สุนนะ", "สุนัต", "سنة", "السنة", "sunnah"],
+    "หะดีษ": ["หะดีษ", "ฮะดีษ", "ฮะดีส", "หะดีส", "حديث", "الحديث", "hadith"],
+    "สะลัฟ": ["สะลัฟ", "สลัฟ", "สะลัฟศอลิห์", "ซะละฟี", "สะละฟี", "سلف", "السلف", "سلفي", "salaf", "salafi"],
+    "อุลามาอ์": ["อุลามาอ์", "อุลามา", "อูลามะ", "อุลามาอฺ", "علماء", "العلماء", "ulama", "scholars"],
+    "มุฮัมมัด": ["มุฮัมมัด", "โมฮัมหมัด", "มูฮัมหมัด", "محمد", "muhammad"],
+    "สวรรค์": ["สวรรค์", "ญันนะฮ์", "ญันนะห์", "ญันนะฮฺ", "جنة", "الجنة", "jannah"],
+    "นรก": ["นรก", "ญะฮันนัม", "ญะฮันนัม", "جهنم", "النار", "jahannam"],
+    "เตาฮีด": ["เตาฮีด", "ตอฮีด", "เตาฮีต", "توحيد", "التوحيد", "tawhid", "tauheed"],
+    "ชิริก": ["ชิริก", "ชริก", "ชีริก", "شرك", "الشرك", "shirk"],
+    "บิดอะฮ์": ["บิดอะฮ์", "บิดอะห์", "บิดอะ", "บิดอะฮฺ", "بدعة", "البدعة", "bidah"],
+    "อะกีดะฮ์": ["อะกีดะฮ์", "อากีดะฮ์", "อะกีดะห์", "อะกีดะ", "عقيدة", "العقيدة", "aqidah", "aqeedah"],
+    "ฟิกฮ์": ["ฟิกฮ์", "ฟิกห์", "ฟิกฮฺ", "فقه", "الفقه", "fiqh"],
+    "อัลกุรอาน": ["อัลกุรอาน", "กุรอาน", "อัลกรุอาน", "กรุอาน", "قرآن", "القرآن", "quran"],
+    "ศอฮาบะฮ์": ["ศอฮาบะฮ์", "ซอฮาบะฮ์", "ซอฮาบะห์", "ศอฮาบะห์", "صحابة", "الصحابة", "sahabah"],
+    "หะลาล": ["หะลาล", "ฮะลาล", "ฮาลาล", "حلال", "الحلال", "halal"],
+    "หะรอม": ["หะรอม", "ฮะรอม", "ฮารอม", "حرام", "الحرام", "haram"],
+    "ซะกาต": ["ซะกาต", "ซะกาด", "ซากาต", "زكاة", "الزكاة", "zakat"],
+    "รอมฎอน": ["รอมฎอน", "รอมฏอน", "รอมดอน", "رمضان", "ramadan"],
+    "ถือศีลอด": ["ถือศีลอด", "ศิยาม", "ซิยาม", "صيام", "الصيام", "صوم", "sawm", "siyam"],
+    "ฮัจญ์": ["ฮัจญ์", "หัจญ์", "ฮัจย์", "حج", "الحج", "hajj"],
+    "อุมเราะฮ์": ["อุมเราะฮ์", "อุมเราะห์", "อุมเราะ", "عمرة", "العمرة", "umrah"],
+    "เตาบะฮ์": ["เตาบะฮ์", "เตาบะห์", "เตาบัต", "توبة", "التوبة", "tawbah"],
+    "ริซกี": ["ริซกี", "ริสกี", "ริซกีย์", "رزق", "الرزق", "rizq"],
+    "ตะวักกุล": ["ตะวักกุล", "ตาวักกุล", "توكل", "التوكل", "tawakkul"],
+    "อิคลาศ": ["อิคลาศ", "อิคลาส", "إخلاص", "الإخلاص", "ikhlas"],
+    "ตักวา": ["ตักวา", "ตักวอ", "تقوى", "التقوى", "taqwa"],
+    "อีหม่าน": ["อีหม่าน", "อีมาน", "ความศรัทธา", "إيمان", "الإيمان", "iman"],
+    "ญิฮาด": ["ญิฮาด", "จีฮาด", "จิฮาด", "جهاد", "الجهاد", "jihad"],
+    "ดัจญาล": ["ดัจญาล", "ดัจจาล", "دجال", "الدجال", "dajjal"],
+    "วันกิยามะฮ์": ["วันกิยามะฮ์", "กิยามะฮ์", "กิยามะห์", "قيامة", "القيامة", "qiyamah"],
+    "นบี": ["นบี", "นะบี", "นบีมุฮัมมัด", "نبي", "النبي", "nabi"],
+    "เราะซูล": ["เราะซูล", "รอซูล", "ร่อซูล", "رسول", "الرسول", "rasul"],
+    "ชัยคฺ": ["ชัยคฺ", "ชัยค์", "เชค", "เช็ค", "شيخ", "الشيخ", "shaykh", "sheikh"],
+    "ตัฟซีร": ["ตัฟซีร", "ตัฟสีร", "تفسير", "التفسير", "tafsir"],
+    "หุก่ม": ["หุก่ม", "ฮุก่ม", "ฮุกุม", "حكم", "الحكم", "hukm"],
+    "ฟัตวา": ["ฟัตวา", "ฟัตวอ", "فتوى", "الفتوى", "fatwa"],
+    "ญิน": ["ญิน", "ยิน", "จิน", "جن", "الجن", "jinn"],
+    "ชัยฏอน": ["ชัยฏอน", "ไชยฏอน", "ชัยตอน", "شيطان", "الشيطان", "shaytan"],
+    "มลาอิกะฮ์": ["มลาอิกะฮ์", "มะลาอิกะฮ์", "มลาอิกะห์", "ملائكة", "الملائكة", "malaikah"],
+    "กะบะฮ์": ["กะบะฮ์", "กะอฺบะฮ์", "กิบละฮ์", "كعبة", "الكعبة", "kaaba"],
 }
 
-def get_local_synonyms(query: str) -> List[str]:
+
+def has_arabic(text: str) -> bool:
+    return bool(re.search(r"[\u0600-\u06ff]", text))
+
+
+def get_arabic_al_variants(query: str) -> List[str]:
+    """Generate Arabic variants with/without definite article 'ال' and without diacritics."""
+    cleaned = normalize_text(query)
+    variants = [query.strip()]
+    if cleaned and cleaned != query.strip():
+        variants.append(cleaned)
+    if has_arabic(cleaned):
+        tokens = cleaned.split()
+        toggled = []
+        for tok in tokens:
+            if tok.startswith("ال") and len(tok) > 3:
+                toggled.append(tok[2:])
+            elif len(tok) > 2:
+                toggled.append("ال" + tok)
+            else:
+                toggled.append(tok)
+        alt = " ".join(toggled)
+        if alt and alt not in variants:
+            variants.append(alt)
+    return variants
+
+
+def get_local_synonyms(query: str, include_english: bool = True) -> List[str]:
     norm_q = normalize_text(query)
-    results = {query}
+    results = list(get_arabic_al_variants(query))
+    seen_norm = {normalize_text(r) for r in results if normalize_text(r)}
+
     for key, synonyms in ISLAMIC_SYNONYMS.items():
-        if normalize_text(key) in norm_q or norm_q in normalize_text(key):
-            results.update(synonyms)
-    return list(results)
+        syn_norms = {normalize_text(s) for s in synonyms if normalize_text(s)}
+        if norm_q in syn_norms or norm_q == normalize_text(key):
+            for s in synonyms:
+                if not include_english and re.fullmatch(r"[a-zA-Z0-9\s\-]+", s):
+                    continue
+                sn = normalize_text(s)
+                if sn and sn not in seen_norm:
+                    seen_norm.add(sn)
+                    results.append(s)
+    return results
+
 
 def expand_query_ai(query: str, api_key: str) -> List[str]:
     if not api_key:
         return [query]
     url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
     headers = {"Content-Type": "application/json"}
-    prompt = f"""You are an Islamic scholar and linguistics expert specializing in Thai and Arabic transcriptions.
-Expand the search query "{query}" to capture all common spelling variations, transliterations, and exact synonyms used in Thai Islamic lectures.
-CRITICAL INSTRUCTION: ONLY output terms that mean EXACTLY the same thing as the query. Do NOT add unrelated names, historical figures, concepts, or terms. If the query is a title (like 'ชัยคฺ'), only return spelling variations of that title (e.g. 'เชค', 'ชัยค์', 'Shaykh'). Do NOT guess what the user meant if they just typed a title.
-Return ONLY a raw JSON list of strings (maximum 8 terms, including the original query). Do not include markdown code block formatting or any text other than the raw JSON.
-Example query: "น้ำละหมาด"
-Output: ["น้ำละหมาด", "อาบน้ำละหมาด", "วุฎูอ์", "วุฏู", "wudu", "wudhu"]
-Example query: "ชัยคฺ"
-Output: ["ชัยคฺ", "ชัยค์", "เชค", "เช็ค", "shaykh", "sheikh"]"""
+    prompt = f"""You are an Islamic scholar and multilingual linguistics expert specializing in Thai, Arabic, and English transliterations.
+Expand the search query "{query}" into its EXACT cross-script equivalents and common spelling variations used in Thai Islamic lecture transcripts.
+RULES:
+1. If the query is in Arabic script (e.g. "التوحيد" or "التسلسل"), include the Arabic word without diacritics (with and without "ال") AND the most common Thai phonetic transliterations (e.g. "เตาฮีด", "ตอฮีด" or "ตะซาซุล", "ตาซาซุล").
+2. If the query is in Thai (e.g. "บิดอะฮ์" or "ตะซาซุล"), include common Thai spelling variations AND the exact Arabic script (without diacritics, with and without "ال").
+3. ONLY output terms that mean EXACTLY the same word/phrase. Do NOT add unrelated concepts or broad words.
+4. Return ONLY a raw JSON list of strings (maximum 8 terms, including the original query). No markdown or extra text.
+Example 1: "التوحيد" -> ["التوحيد", "توحيد", "เตาฮีด", "ตอฮีด", "เตาฮีต", "tawhid"]
+Example 2: "บิดอะฮ์" -> ["บิดอะฮ์", "บิดอะห์", "บิดอะ", "بدعة", "البدعة", "bidah"]"""
     data = {
         "contents": [
             {
@@ -139,6 +210,133 @@ def expand_query(query: str, api_key: Optional[str] = None) -> List[str]:
                 merged.append(t)
         return merged
     return terms
+
+
+def analyze_vague_query_ai(query: str, api_key: str) -> Dict[str, Any]:
+    """
+    Use Gemini to understand a vague/descriptive Thai or Arabic memory query:
+    - Extracts speaker name(s) if mentioned (e.g., "อาจารย์อามีน" -> ["อามีน"])
+    - Resolves forgotten Islamic historical names/terms (e.g., "ผู้ที่อ้างตัวเป็นนบีหลังนบีเสีย" -> "มุซัยลิมะฮ์")
+    - Generates likely Thai/Arabic transcript phrases including common auto-CC phonetic spellings
+    - Returns a brief Thai explanation (ai_hint) for the user
+    """
+    fallback = {
+        "speaker_keywords": [],
+        "resolved_terms": [query],
+        "search_phrases": [query],
+        "ai_hint": f"กำลังค้นหาเนื้อหาที่เกี่ยวข้องกับ \"{query}\"",
+    }
+    if not api_key:
+        return fallback
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
+    prompt = f"""คุณคือผู้เชี่ยวชาญด้านอิสลามศึกษา ประวัติศาสตร์อิสลาม และระบบค้นหาซับไตเติ้ล YouTube ภาษาไทย-อาหรับ
+ผู้ใช้พิมพ์คำค้นหาแบบคร่าวๆ หรือจำชื่อเฉพาะไม่ได้:
+"{query}"
+
+จงวิเคราะห์คำค้นหานี้แล้วตอบกลับเป็น JSON Object ที่มีโครงสร้างดังนี้เท่านั้น:
+{{
+  "speaker_keywords": ["ชื่ออาจารย์หรือวิทยากรที่ผู้ใช้ระบุ (สั้นๆ เช่น 'อามีน', 'ยูนุส', 'อับดุลวาริซ') หรือ [] ถ้าไม่ได้ระบุ"],
+  "resolved_terms": ["ชื่อเฉพาะ/คำศัพท์อิสลามที่ผู้ใช้กำลังนึกถึง ทั้งภาษาไทยและอาหรับ (สูงสุด 5 คำ)"],
+  "search_phrases": [
+    "คำหรือวลีสั้นๆ 1-3 คำ ที่น่าจะปรากฏจริงในซับไตเติ้ล YouTube (รวมถึงคำที่ระบบถอดเสียงอัตโนมัติอาจสะกดเพี้ยนตามเสียงพูด เช่น 'มุซัยลิมะฮ์', 'มุซัยละมะ', 'มูไซลิมะ', 'อ้างตัวเป็นนบี', 'นบีปลอม', 'مسيلمة') สูงสุด 10 วลี เรียงจากเฉพาะเจาะจงที่สุดไปกว้างขึ้น"
+  ],
+  "ai_hint": "สรุปสั้นๆ 1 ประโยคภาษาไทยว่า AI เข้าใจว่าผู้ใช้กำลังหาเรื่องอะไร (เช่น 'กำลังค้นหาเรื่อง มุซัยลิมะฮ์ อัลกัซซาบ / ผู้อ้างตัวเป็นนบี ในคลิปของ อ.อามีน')"
+}}
+
+กฎสำคัญ:
+- ห้ามใส่คำกว้างๆ หรือคำนำหน้าลอยๆ เช่น 'อิสลาม', 'ศาสนา', 'อาจารย์', 'พูดเรื่อง', 'จำได้ว่า', 'ผู้', 'คน', 'การ', 'ความ', 'เรื่อง' ใน search_phrases
+- แต่ละวลีใน search_phrases ต้องเป็นคำเฉพาะเจาะจง (เช่น ชื่อบุคคลหลายรูปแบบที่ CC อาจสะกดเพี้ยน, คำกริยา/วลีเฉพาะเหตุการณ์ เช่น 'อ้างตัวเป็นนบี', 'นบีปลอม', 'นบีจอมปลอม', 'ประกาศตัวเป็นนบี')
+- หากผู้ใช้จำชื่อบุคคลหรือเหตุการณ์ไม่ได้ ให้ช่วยนึกชื่อจริงทางประวัติศาสตร์อิสลาม (รวมถึงบุคคลอื่นในเหตุการณ์เดียวกันถ้ามี เช่น อัลอัสวัด อัลอันซี) และใส่คำสะกดหลายแบบที่ CC อาจถอดเสียงผิดได้
+- ตอบเป็น Raw JSON เท่านั้น ห้ามมีข้อความอื่น"""
+
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "responseMimeType": "application/json",
+            "temperature": 0.2,
+            "thinkingConfig": {"thinkingBudget": 0},
+        },
+    }
+    try:
+        r = requests.post(url, headers={"Content-Type": "application/json"}, json=payload, timeout=10)
+        if r.status_code == 200:
+            text = r.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+            if text.startswith("```"):
+                text = re.sub(r"^```json\s*|```$", "", text, flags=re.MULTILINE).strip()
+            parsed = json.loads(text)
+            if isinstance(parsed, dict):
+                return {
+                    "speaker_keywords": [str(x).strip() for x in parsed.get("speaker_keywords", []) if str(x).strip()],
+                    "resolved_terms": [str(x).strip() for x in parsed.get("resolved_terms", []) if str(x).strip()],
+                    "search_phrases": [str(x).strip() for x in parsed.get("search_phrases", []) if str(x).strip()],
+                    "ai_hint": str(parsed.get("ai_hint", "")).strip() or fallback["ai_hint"],
+                }
+    except Exception as e:
+        logger.error(f"analyze_vague_query_ai failed: {e}")
+    return fallback
+
+
+def rerank_candidates_ai(query: str, candidates: List[Dict[str, Any]], api_key: str) -> Dict[str, Dict[str, Any]]:
+    """
+    Use Gemini to verify and rerank top candidate videos against the user's vague description.
+    Returns a map: video_id -> {"relevance": 0..100, "reason": "short Thai reason"}.
+    """
+    if not api_key or not candidates:
+        return {}
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
+    summary_lines = []
+    for c in candidates[:18]:
+        vid = c["video_id"]
+        title = c.get("title") or vid
+        snippets = " | ".join(
+            f"[{m.get('timestamp', '')}] {m.get('text', '')[:120]}"
+            for m in c.get("matches", [])[:3]
+        )
+        summary_lines.append(f"- id: {vid} | title: {title} | snippets: {snippets}")
+
+    prompt = f"""ผู้ใช้กำลังตามหาคลิปวิดีโอจากคำอธิบายนี้:
+"{query}"
+
+นี่คือรายการคลิปที่ระบบค้นหามาได้พร้อมข้อความบางส่วนจากซับไตเติ้ล (หมายเหตุ: ซับไตเติ้ลอาจมีการสะกดเพี้ยนตามเสียงพูด):
+{chr(10).join(summary_lines)}
+
+จงคัดเลือกและให้คะแนนเฉพาะคลิปที่เกี่ยวข้องกับสิ่งที่ผู้ใช้ตามหาจริงๆ (0-100 คะแนน) และอธิบายสั้นๆ 1 ประโยคว่าตรงประเด็นอย่างไร
+ตอบเป็น JSON Array เท่านั้น:
+[
+  {{"video_id": "...", "relevance": 95, "reason": "อธิบายสั้นๆ ภาษาไทยว่าคลิปนี้พูดถึงเรื่องที่หาอย่างไร"}}
+]
+เรียงจากคะแนนมากไปน้อย ตัดคลิปที่ไม่เกี่ยวออก (คะแนนต่ำกว่า 40 ไม่ต้องส่งกลับมา)"""
+
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "responseMimeType": "application/json",
+            "temperature": 0.1,
+            "thinkingConfig": {"thinkingBudget": 0},
+        },
+    }
+    try:
+        r = requests.post(url, headers={"Content-Type": "application/json"}, json=payload, timeout=12)
+        if r.status_code == 200:
+            text = r.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+            if text.startswith("```"):
+                text = re.sub(r"^```json\s*|```$", "", text, flags=re.MULTILINE).strip()
+            items = json.loads(text)
+            if isinstance(items, list):
+                out = {}
+                for it in items:
+                    vid = it.get("video_id")
+                    if vid:
+                        out[vid] = {
+                            "relevance": float(it.get("relevance", 70)),
+                            "reason": str(it.get("reason", "")).strip(),
+                        }
+                return out
+    except Exception as e:
+        logger.error(f"rerank_candidates_ai failed: {e}")
+    return {}
 
 def check_and_convert_milliseconds(transcript: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """

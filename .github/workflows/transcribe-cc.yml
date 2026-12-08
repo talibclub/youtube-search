@@ -1,0 +1,70 @@
+name: Cloud Auto-Transcribe & Book Polish
+
+on:
+  schedule:
+    # รันอัตโนมัติทุกๆ 2 ชั่วโมงบนคลาวด์ (ทำงานต่อเนื่องแม้ปิดคอมพิวเตอร์)
+    - cron: '0 */2 * * *'
+  workflow_dispatch:
+    inputs:
+      transcribe_limit:
+        description: 'จำนวนคลิปที่ถอดเสียง CC ต่อรอบ (แนะนำ 30-50)'
+        required: false
+        default: '40'
+      polish_limit:
+        description: 'จำนวนคลิปที่เกลาภาษา+ตรวจคำทำหนังสือต่อรอบ (แนะนำ 40-60)'
+        required: false
+        default: '50'
+
+jobs:
+  transcribe-and-polish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up Node.js (for yt-dlp YouTube challenge)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install FFmpeg & Python dependencies
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+          pip install --upgrade pip
+          pip install -r backend/requirements.txt
+
+      - name: Restore YouTube cookies (if provided)
+        if: ${{ secrets.YOUTUBE_COOKIES_B64 != '' }}
+        env:
+          YOUTUBE_COOKIES_B64: ${{ secrets.YOUTUBE_COOKIES_B64 }}
+        run: |
+          echo "$YOUTUBE_COOKIES_B64" | base64 -d > cookies.txt
+
+      - name: Step 1 - Auto-Transcribe New & Missing CC Videos
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+        run: |
+          LIMIT="${{ github.event.inputs.transcribe_limit || '40' }}"
+          python -u generate_ai_cc_dashboard.py --limit "$LIMIT"
+
+      - name: Step 2 - Parallel AI QA Check & Book-Draft Polishing
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+        run: |
+          LIMIT="${{ github.event.inputs.polish_limit || '50' }}"
+          python -u auto_polish_drafts.py --limit "$LIMIT" --workers 4

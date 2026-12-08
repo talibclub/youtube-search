@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import useLocalStorage from "./hooks/useLocalStorage";
 import { ChatInterface } from "./components/ChatInterface";
+
 interface Video {
   id: string;
   title: string;
@@ -14,12 +15,17 @@ interface Match {
   end: number;
   timestamp: string;
   score: number;
-  match_type: "exact" | "partial" | "fuzzy" | "estimated" | "semantic";
+  match_type: "exact" | "partial" | "fuzzy" | "estimated" | "semantic" | "fts";
   speaker?: string;
 }
 
 interface SearchResult {
   video_id: string;
+  title?: string;
+  thumbnail?: string;
+  title_matched?: boolean;
+  ai_reason?: string | null;
+  match_count?: number;
   matches: Match[];
 }
 
@@ -29,12 +35,45 @@ interface Toast {
   type: "success" | "error";
 }
 
+interface Bookmark {
+  video_id: string;
+  video_title: string;
+  text: string;
+  start: number;
+  timestamp: string;
+  bookmarked_at: number;
+}
+
+interface StatsData {
+  transcribed_count: number;
+  total_videos?: number;
+  transcribed_ids: string[];
+}
+
+interface TranscriptionStatus {
+  status: "running" | "idle";
+  current_index: number;
+  total_to_process: number;
+  current_video_id: string;
+  current_video_title: string;
+  progress_state: string;
+  detail_percent?: number;
+  eta_seconds?: number;
+  success_count: number;
+  fail_count: number;
+  last_updated: number;
+}
+
 const ADMIN_SECRET = import.meta.env.VITE_ADMIN_SECRET || "";
 
-const API_BASE = import.meta.env.VITE_API_URL || 
-  (typeof window !== "undefined" && (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1")
+const API_BASE =
+  import.meta.env.VITE_API_URL ||
+  (typeof window !== "undefined" &&
+  (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1")
     ? "http://localhost:5000"
     : "");
+
+const QUICK_TOPICS = ["ซุนนะฮ์", "ดุอาอ์", "การอาบน้ำละหมาด", "ความศรัทธา", "วันกิยามะฮ์"];
 
 const getErrorMessage = (error: any, fallback: string): string => {
   if (!error) return fallback;
@@ -56,79 +95,119 @@ export function App() {
           return parsed.map((v: any) => v.id);
         }
       }
-    } catch (e) {}
+    } catch {
+      // ignore
+    }
     return [];
   });
+
   const [searchQuery, setSearchQuery] = useState<string>("");
-  const [threshold, setThreshold] = useState<number>(80);
-  const [localThreshold, setLocalThreshold] = useState<number>(80);
+  const [searchMode, setSearchMode] = useState<"exact" | "smart" | "ai">("exact");
+  const [aiHint, setAiHint] = useState<string | null>(null);
+  const [expandedTerms, setExpandedTerms] = useState<string[]>([]);
+  const [hasSearched, setHasSearched] = useState<boolean>(false);
   const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
-  
   const [searchHistory, setSearchHistory] = useLocalStorage<string[]>("search_history", []);
-  
+
   const [loading, setLoading] = useState<boolean>(false);
+  const [videosLoading, setVideosLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
 
-  // Collapsible sections
+  // Filter panel
   const [isFilterExpanded, setIsFilterExpanded] = useState<boolean>(false);
   const [videoSearchText, setVideoSearchText] = useState<string>("");
 
-  // Detailed transcript viewer state
+  // Full transcript & Book-draft modal
   const [activeTranscriptVideoId, setActiveTranscriptVideoId] = useState<string | null>(null);
-  const [fullTranscript, setFullTranscript] = useState<{ text: string; start: number; timestamp: string; speaker?: string }[]>([]);
+  const [activeTranscriptTitle, setActiveTranscriptTitle] = useState<string>("");
+  const [fullTranscript, setFullTranscript] = useState<
+    { text: string; start: number; timestamp: string; speaker?: string }[]
+  >([]);
   const [transcriptLoading, setTranscriptLoading] = useState<boolean>(false);
+  const [highlightedStart, setHighlightedStart] = useState<number | null>(null);
+  const [modalView, setModalView] = useState<"transcript" | "book">("transcript");
+  const [bookDraft, setBookDraft] = useState<string>("");
+  const [bookDraftStatus, setBookDraftStatus] = useState<string>("");
+  const [bookDraftLoading, setBookDraftLoading] = useState<boolean>(false);
+  const [bookDraftSaving, setBookDraftSaving] = useState<boolean>(false);
+  const [bookDraftStyle, setBookDraftStyle] = useState<"book" | "clean_transcript">("book");
 
-  // Bookmark state
-  interface Bookmark {
-    video_id: string;
-    video_title: string;
-    text: string;
-    start: number;
-    timestamp: string;
-    bookmarked_at: number;
-  }
+  // Bookmarks
   const [bookmarks, setBookmarks] = useLocalStorage<Bookmark[]>("starred_bookmarks", []);
 
-  // Sync Progress State
-  const [syncProgress, setSyncProgress] = useState<{ current: number; total: number } | null>(null);
+  // Video AI summaries
+  const [videoSummaries, setVideoSummaries] = useState<
+    Record<string, { summary?: string; loading?: boolean; error?: string }>
+  >({});
 
-  // Highlighting State
-  const [highlightedStart, setHighlightedStart] = useState<number | null>(null);
-
-  // Video Summary state
-  const [videoSummaries, setVideoSummaries] = useState<Record<string, { summary?: string; loading?: boolean; error?: string }>>({});
-
-  // Tab and Dashboard state
-  interface StatsData {
-    transcribed_count: number;
-    no_subtitle_count: number;
-    transcribed_ids: string[];
-  }
-  interface TranscriptionStatus {
-    status: "running" | "idle";
-    current_index: number;
-    total_to_process: number;
-    current_video_id: string;
-    current_video_title: string;
-    progress_state: string;
-    detail_percent?: number;
-    eta_seconds?: number;
-    success_count: number;
-    fail_count: number;
-    last_updated: number;
-  }
-  const [activeTab, setActiveTab] = useState<"search" | "dashboard" | "chat" | "bookmarks">("search");
+  // Tabs & Dashboard
+  const [activeTab, setActiveTab] = useState<"search" | "chat" | "bookmarks" | "dashboard">("search");
   const [stats, setStats] = useState<StatsData | null>(null);
   const [statsLoading, setStatsLoading] = useState<boolean>(false);
   const [dashboardSearchText, setDashboardSearchText] = useState<string>("");
   const [transcriptionStatus, setTranscriptionStatus] = useState<TranscriptionStatus | null>(null);
   const [filterType, setFilterType] = useState<"all" | "transcribed" | "pending">("all");
+  const [syncProgress, setSyncProgress] = useState<{ current: number; total: number } | null>(null);
 
-  // Automatically fetch videos on mount
   useEffect(() => {
     fetchVideos(channelName);
   }, []);
+
+  useEffect(() => {
+    if (activeTab === "dashboard") {
+      fetchStats();
+      fetchTranscriptionStatus();
+      const statusInterval = setInterval(fetchTranscriptionStatus, 5000);
+      const statsInterval = setInterval(fetchStats, 60000);
+      return () => {
+        clearInterval(statusInterval);
+        clearInterval(statsInterval);
+      };
+    }
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (activeTranscriptVideoId) {
+      document.body.style.overflow = "hidden";
+      const handleEscape = (e: KeyboardEvent) => {
+        if (e.key === "Escape") setActiveTranscriptVideoId(null);
+      };
+      document.addEventListener("keydown", handleEscape);
+      return () => {
+        document.body.style.overflow = "";
+        document.removeEventListener("keydown", handleEscape);
+      };
+    }
+  }, [activeTranscriptVideoId]);
+
+  const addToast = (message: string, type: "success" | "error" = "success") => {
+    const id = Math.random().toString(36).substring(2, 9);
+    setToasts((prev) => [...prev, { id, message, type }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3000);
+  };
+
+  const formatSeconds = (seconds: number): string => {
+    const secs = Math.max(0, Math.floor(seconds));
+    const h = Math.floor(secs / 3600);
+    const m = Math.floor((secs % 3600) / 60);
+    const s = secs % 60;
+    if (h > 0) {
+      return `${h.toString().padStart(2, "0")}:${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
+    }
+    return `${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
+  };
+
+  const formatETA = (seconds?: number): string => {
+    if (!seconds || seconds <= 0) return "กำลังคำนวณเวลา...";
+    const h = Math.floor(seconds / 3600);
+    const m = Math.floor((seconds % 3600) / 60);
+    if (h === 0 && m === 0) return "คาดว่าจะเสร็จในไม่ถึง 1 นาที";
+    if (h > 0) return `คาดว่าจะเสร็จในอีกประมาณ ${h} ชม. ${m} นาที`;
+    return `คาดว่าจะเสร็จในอีกประมาณ ${m} นาที`;
+  };
 
   const fetchStats = async () => {
     setStatsLoading(true);
@@ -151,247 +230,82 @@ export function App() {
         const data = await response.json();
         setTranscriptionStatus(data);
       }
-    } catch (err) {
-      console.error("Failed to fetch transcription status:", err);
+    } catch {
+      // ignore polling error
     }
   };
-
-  const getProgressStateLabel = (state: string): string => {
-    switch (state) {
-      case "starting": return "กำลังเริ่มระบบประมวลผล...";
-      case "downloading": return "📥 กำลังดาวน์โหลดไฟล์เสียงจาก YouTube...";
-      case "uploading_gemini": return "📤 กำลังอัปโหลดเสียงขึ้นระบบคลาวด์ Gemini...";
-      case "processing_gemini": return "⚙️ Gemini กำลังเตรียมประมวลผลไฟล์เสียง...";
-      case "generating_transcript": return "🧠 Gemini กำลังประมวลผลถอดความเป็นภาษาไทย...";
-      case "success": return "✓ ถอดความสคริปต์สำเร็จและบันทึกลงฐานข้อมูลแล้ว";
-      case "save_failed": return "✗ บันทึกสคริปต์ลงฐานข้อมูลล้มเหลว";
-      case "transcription_failed": return "✗ ถอดความสคริปต์ล้มเหลว";
-      case "download_failed": return "✗ ดาวน์โหลดเสียงล้มเหลว";
-      case "completed": return "✓ เสร็จสิ้นคิวงานถอดความ";
-      case "stopped": return "🛑 ระบบหยุดการทำงาน";
-      default: return state || "รอดำเนินการ...";
-    }
-  };
-
-  const formatETA = (seconds?: number): string => {
-    if (!seconds || seconds <= 0) return "กำลังคำนวณเวลา...";
-    const h = Math.floor(seconds / 3600);
-    const m = Math.floor((seconds % 3600) / 60);
-    if (m === 0) return "\u0E04\u0E32\u0E14\u0E27\u0E48\u0E32\u0E08\u0E30\u0E40\u0E2A\u0E23\u0E47\u0E08\u0E43\u0E19\u0E2D\u0E35\u0E01\u0E44\u0E21\u0E48\u0E16\u0E36\u0E07 1 \u0E19\u0E32\u0E17\u0E35";
-    if (h > 0) return `คาดว่าจะเสร็จในอีกประมาณ ${h} ชม. ${m} นาที`;
-    return `คาดว่าจะเสร็จในอีกประมาณ ${m} นาที`;
-  };
-
-  // Fetch stats and live status when tab changes to dashboard or videos load
-  useEffect(() => {
-    if (activeTab === "dashboard") {
-      fetchStats();
-      fetchTranscriptionStatus();
-      
-      // Poll live status every 5 seconds (cheap, reads local cache file only)
-      const statusInterval = setInterval(() => {
-        fetchTranscriptionStatus();
-      }, 5000);
-      
-      // Poll stats only once every 60 seconds (reads database helper table)
-      const statsInterval = setInterval(() => {
-        fetchStats();
-      }, 60000);
-      
-      return () => {
-        clearInterval(statusInterval);
-        clearInterval(statsInterval);
-      };
-    }
-  }, [activeTab]);
-
-  // Debounce threshold updates to prevent lag during slider movement
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setThreshold(localThreshold);
-    }, 400);
-    return () => clearTimeout(timer);
-  }, [localThreshold]);
-
-  // Auto-refresh search when threshold updates
-  useEffect(() => {
-    if (searchQuery.trim() && searchResults.length > 0) {
-      handleSearch(undefined, searchQuery);
-    }
-  }, [threshold]);
-
-  const addToast = (message: string, type: "success" | "error" = "success") => {
-    const id = Math.random().toString(36).substring(2, 9);
-    setToasts((prev) => [...prev, { id, message, type }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3000);
-  };
-
-  useEffect(() => {
-    if (activeTranscriptVideoId) {
-      document.body.style.overflow = "hidden";
-      const handleEscape = (e: KeyboardEvent) => {
-        if (e.key === "Escape") setActiveTranscriptVideoId(null);
-      };
-      document.addEventListener("keydown", handleEscape);
-      return () => {
-        document.body.style.overflow = "";
-        document.removeEventListener("keydown", handleEscape);
-      };
-    }
-  }, [activeTranscriptVideoId]);
 
   const fetchVideos = async (targetChannel: string) => {
     if (!targetChannel.trim()) return;
-    
     const hasCache = videos.length > 0;
-    if (!hasCache) {
-      setLoading(true);
-    }
+    if (!hasCache) setVideosLoading(true);
     setError(null);
+
     try {
       const response = await fetch(`${API_BASE}/api/channel-videos`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ channel_name: targetChannel.trim() }),
       });
-      
-      let data: any = {};
+
       const contentType = response.headers.get("content-type");
-      if (contentType && contentType.includes("application/json")) {
-        data = await response.json();
-      } else {
-        const text = await response.text();
-        throw new Error(text || `HTTP error! Status: ${response.status}`);
-      }
-      
+      const data = contentType?.includes("application/json")
+        ? await response.json()
+        : { error: await response.text() };
+
       if (!response.ok) {
         throw new Error(getErrorMessage(data.error, "ไม่สามารถดึงข้อมูลวิดีโอได้"));
       }
+
       const fetchedVideos = data.videos || [];
-      
-      const isDifferent = fetchedVideos.length !== videos.length ||
+      const isDifferent =
+        fetchedVideos.length !== videos.length ||
         (fetchedVideos.length > 0 && videos.length > 0 && fetchedVideos[0].id !== videos[0].id);
-        
+
       if (isDifferent || !hasCache) {
         setVideos(fetchedVideos);
         setSelectedVideoIds(fetchedVideos.map((v: Video) => v.id));
-        addToast(`อัปเดตรายการวิดีโอเรียบร้อยแล้ว (${fetchedVideos.length} คลิป)`, "success");
       }
     } catch (err: any) {
       if (!hasCache) {
         setError(err.message || "เกิดข้อผิดพลาดในการโหลดวิดีโอ");
       }
     } finally {
-      if (!hasCache) {
-        setLoading(false);
-      }
+      setVideosLoading(false);
     }
   };
 
-  const handleBulkSyncCC = async () => {
-    if (videos.length === 0) {
-      addToast("ไม่พบวิดีโอ กรุณาโหลดช่อง YouTube ก่อน", "error");
-      return;
-    }
-    
-    const transcribedSet = new Set(stats?.transcribed_ids || []);
-    const pendingVideos = videos.filter(v => !transcribedSet.has(v.id));
-    
-    if (pendingVideos.length === 0) {
-      addToast("วิดีโอทั้งหมดมีสคริปต์ในระบบเรียบร้อยแล้ว", "success");
-      return;
-    }
-    
-    if (!confirm(`ต้องการดึง CC ภาษาไทยสำหรับคลิปที่ยังไม่มีสคริปต์จำนวน ${pendingVideos.length} คลิปหรือไม่?\nระบบจะทยอยดึงเป็นชุดละ 8 คลิป เพื่อความปลอดภัยในการทำงานของคลาวด์`)) {
-      return;
-    }
-    
-    setLoading(true);
-    setSyncProgress({ current: 0, total: pendingVideos.length });
-    addToast(`เริ่มการดูดข้อมูลสคริปต์ ${pendingVideos.length} คลิป...`, "success");
-    
-    let successCount = 0;
-    let failedCount = 0;
-    let skippedCount = 0;
-    const batchSize = 8;
-    
-    // Prompt for admin secret if it wasn't baked into the frontend build
-    let tokenToUse = ADMIN_SECRET;
-    if (!tokenToUse) {
-      const userInput = prompt("⚠️ ฟีเจอร์นี้สงวนไว้สำหรับ Admin เท่านั้น\nกรุณาใส่รหัสผ่าน (Admin Secret) เพื่อดำเนินการต่อ:");
-      if (!userInput) {
-        setLoading(false);
-        setSyncProgress(null);
-        addToast("ยกเลิกการทำงานเนื่องจากไม่ได้ใส่รหัสผ่าน", "error");
-        return;
-      }
-      tokenToUse = userInput;
-    }
-    
-    try {
-      for (let i = 0; i < pendingVideos.length; i += batchSize) {
-        const batch = pendingVideos.slice(i, i + batchSize);
-        const batchIds = batch.map(v => v.id);
-        
-        setSyncProgress({ current: i, total: pendingVideos.length });
-        
-        const response = await fetch(`${API_BASE}/api/bulk-sync-cc`, {
-          method: "POST",
-          headers: { 
-            "Content-Type": "application/json",
-            "Authorization": `Bearer ${tokenToUse}`
-          },
-          body: JSON.stringify({ video_ids: batchIds }),
-        });
-        
-        if (response.ok) {
-          const data = await response.json();
-          successCount += data.success || 0;
-          failedCount += data.failed || 0;
-          skippedCount += data.skipped || 0;
-        } else {
-          failedCount += batchIds.length;
-          if (response.status === 401) {
-            addToast("รหัสผ่าน Admin ไม่ถูกต้อง กรุณาโหลดหน้าเว็บใหม่แล้วลองอีกครั้ง", "error");
-            break;
-          }
-        }
-        
-        // Delay 1 second between batches to prevent spamming the backend
-        if (i + batchSize < pendingVideos.length) {
-          await new Promise(resolve => setTimeout(resolve, 1000));
-        }
-      }
-      
-      addToast(`🎉 ดึงข้อมูลสคริปต์สำเร็จ ${successCount} คลิป! (ข้าม ${skippedCount}, ล้มเหลว ${failedCount})`, "success");
-      fetchStats(); // Update stats after sync
-    } catch (err: any) {
-      addToast(err.message || "การดูดข้อมูลสคริปต์ขาดตอน", "error");
-    } finally {
-      setLoading(false);
-      setSyncProgress(null);
-    }
-  };
+  const looksLikeMemoryQuery = (q: string) =>
+    q.length >= 28 || /(จำได้ว่า|จำชื่อไม่ได้|พูดเรื่อง|ที่บอกว่า|เคยพูด|คลิปไหน|อาจารย์.*พูด)/.test(q);
 
-  const handleSearch = async (e?: React.FormEvent, customQuery?: string) => {
+  const handleSearch = async (
+    e?: React.FormEvent,
+    customQuery?: string,
+    customMode?: "exact" | "smart" | "ai"
+  ) => {
     if (e) e.preventDefault();
-    const queryToUse = customQuery !== undefined ? customQuery : searchQuery;
-    
-    if (!queryToUse.trim()) {
-      addToast("กรุณากรอกคำค้นหา", "error");
+    const queryToUse = (customQuery !== undefined ? customQuery : searchQuery).trim();
+    let modeToUse = customMode ?? searchMode;
+
+    if (!queryToUse) {
+      addToast("กรุณากรอกคำที่ต้องการค้นหา", "error");
       return;
     }
-    if (selectedVideoIds.length === 0) {
-      addToast("กรุณาเลือกวิดีโออย่างน้อย 1 รายการก่อนค้นหา", "error");
-      return;
+
+    // Automatically switch to AI mode when user types a descriptive/vague memory sentence
+    if (customMode === undefined && modeToUse === "exact" && looksLikeMemoryQuery(queryToUse)) {
+      modeToUse = "ai";
+      setSearchMode("ai");
     }
 
     setLoading(true);
+    setHasSearched(true);
     setError(null);
+    setAiHint(null);
+    setExpandedTerms([]);
 
-    const isSearchAll = selectedVideoIds.length === videos.length;
+    const isSearchAll =
+      videos.length === 0 || selectedVideoIds.length === 0 || selectedVideoIds.length === videos.length;
 
     try {
       const response = await fetch(`${API_BASE}/api/search`, {
@@ -399,38 +313,309 @@ export function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           video_ids: isSearchAll ? [] : selectedVideoIds,
-          query: queryToUse.trim(),
-          threshold: threshold,
+          query: queryToUse,
+          mode: modeToUse,
           channel_name: channelName.trim(),
         }),
       });
-      
-      let data: any = {};
+
       const contentType = response.headers.get("content-type");
-      if (contentType && contentType.includes("application/json")) {
-        data = await response.json();
-      } else {
-        const text = await response.text();
-        throw new Error(text || `HTTP error! Status: ${response.status}`);
-      }
-      
+      const data = contentType?.includes("application/json")
+        ? await response.json()
+        : { error: await response.text() };
+
       if (!response.ok) {
         throw new Error(getErrorMessage(data.error, "เกิดข้อผิดพลาดในการค้นหา"));
       }
-      setSearchResults(data.results || []);
-      
-      const nextHistory = [
-        queryToUse.trim(),
-        ...searchHistory.filter((q) => q !== queryToUse.trim()),
-      ].slice(0, 8);
+
+      const results = data.results || [];
+      setSearchResults(results);
+      setAiHint(data.ai_hint || null);
+      setExpandedTerms(Array.isArray(data.expanded_queries) ? data.expanded_queries : []);
+
+      const nextHistory = [queryToUse, ...searchHistory.filter((q) => q !== queryToUse)].slice(0, 6);
       setSearchHistory(nextHistory);
-      
-      addToast(`ค้นหาเสร็จสิ้น พบใน ${data.results.length} วิดีโอ`, "success");
     } catch (err: any) {
       setError(err.message || "เกิดข้อผิดพลาดในการค้นหา");
       addToast("การค้นหาล้มเหลว", "error");
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleSummarizeVideo = async (videoId: string) => {
+    if (videoSummaries[videoId]?.loading) return;
+    setVideoSummaries((prev) => ({
+      ...prev,
+      [videoId]: { loading: true },
+    }));
+
+    try {
+      const response = await fetch(`${API_BASE}/api/summarize-video`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ video_id: videoId }),
+      });
+
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "ไม่สามารถสรุปวิดีโอได้");
+
+      setVideoSummaries((prev) => ({
+        ...prev,
+        [videoId]: { summary: data.summary, loading: false },
+      }));
+      addToast("สรุปเนื้อหาด้วย AI เรียบร้อยแล้ว");
+    } catch (err: any) {
+      setVideoSummaries((prev) => ({
+        ...prev,
+        [videoId]: { error: err.message, loading: false },
+      }));
+      addToast(err.message || "การสรุปล้มเหลว", "error");
+    }
+  };
+
+  const handleCopyLink = (videoId: string, seconds: number) => {
+    const url = `https://youtu.be/${videoId}?t=${Math.floor(seconds)}`;
+    navigator.clipboard.writeText(url);
+    addToast("คัดลอกลิงก์แล้ว");
+  };
+
+  const toggleBookmark = (
+    video_id: string,
+    video_title: string,
+    text: string,
+    start: number,
+    timestamp: string
+  ) => {
+    const exists = bookmarks.some((b) => b.video_id === video_id && b.start === start);
+    if (exists) {
+      setBookmarks(bookmarks.filter((b) => !(b.video_id === video_id && b.start === start)));
+      addToast("ลบออกจากรายการโปรดแล้ว");
+    } else {
+      setBookmarks([
+        { video_id, video_title, text, start, timestamp, bookmarked_at: Date.now() },
+        ...bookmarks,
+      ]);
+      addToast("บันทึกลงรายการโปรดแล้ว");
+    }
+  };
+
+  const fetchFullTranscript = async (videoId: string, highlightStart?: number, titleOverride?: string) => {
+    const matchedVid = videos.find((v) => v.id === videoId);
+    setActiveTranscriptVideoId(videoId);
+    setActiveTranscriptTitle(titleOverride || matchedVid?.title || `วิดีโอ ${videoId}`);
+    setModalView("transcript");
+    setBookDraft("");
+    setBookDraftStatus("");
+    setTranscriptLoading(true);
+    setFullTranscript([]);
+    setHighlightedStart(highlightStart !== undefined ? highlightStart : null);
+
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 25000);
+
+    try {
+      const response = await fetch(`${API_BASE}/api/video-transcript`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ video_id: videoId, allow_live_fetch: false }),
+        signal: controller.signal,
+      });
+
+      const contentType = response.headers.get("content-type");
+      const data = contentType?.includes("application/json")
+        ? await response.json()
+        : { error: await response.text() };
+
+      if (!response.ok) {
+        throw new Error(getErrorMessage(data.error, "ไม่พบสคริปต์เต็มของคลิปนี้"));
+      }
+
+      const formatted = (data.transcript || []).map((t: any) => {
+        const start = parseFloat(t.start) || 0;
+        return {
+          text: t.text,
+          start,
+          timestamp: formatSeconds(start),
+          speaker: t.speaker,
+        };
+      });
+      setFullTranscript(formatted);
+    } catch (err: any) {
+      const message =
+        err?.name === "AbortError"
+          ? "โหลดสคริปต์นานเกินไป กรุณาลองใหม่อีกครั้ง"
+          : err.message || "ไม่สามารถโหลดสคริปต์ได้";
+      addToast(message, "error");
+      setActiveTranscriptVideoId(null);
+    } finally {
+      window.clearTimeout(timeoutId);
+      setTranscriptLoading(false);
+    }
+  };
+
+  const handleGenerateBookDraft = async (
+    style: "book" | "clean_transcript" = bookDraftStyle,
+    force = false
+  ) => {
+    if (!activeTranscriptVideoId || bookDraftLoading) return;
+    setBookDraftStyle(style);
+    setModalView("book");
+    setBookDraftLoading(true);
+    try {
+      const response = await fetch(`${API_BASE}/api/format-book-draft`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          video_id: activeTranscriptVideoId,
+          title: activeTranscriptTitle,
+          style,
+          force,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "เรียบเรียงต้นฉบับไม่สำเร็จ");
+      setBookDraft(data.draft || "");
+      setBookDraftStatus(data.status || "draft");
+      addToast(data.cached ? "โหลดต้นฉบับที่ AI เรียบเรียงไว้แล้ว" : "เรียบเรียงต้นฉบับพร้อมตรวจคำแล้ว");
+    } catch (err: any) {
+      addToast(err.message || "เกิดข้อผิดพลาดในการเรียบเรียง", "error");
+    } finally {
+      setBookDraftLoading(false);
+    }
+  };
+
+  const handleSaveBookDraft = async () => {
+    if (!activeTranscriptVideoId || !bookDraft.trim() || bookDraftSaving) return;
+    setBookDraftSaving(true);
+    try {
+      const response = await fetch(`${API_BASE}/api/save-book-draft`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          video_id: activeTranscriptVideoId,
+          title: activeTranscriptTitle,
+          draft: bookDraft,
+          style: bookDraftStyle,
+          status: "reviewed",
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "บันทึกไม่สำเร็จ");
+      setBookDraftStatus("reviewed");
+      addToast("บันทึกการตรวจคำลงฐานข้อมูลแล้ว ✓");
+    } catch (err: any) {
+      addToast(err.message || "ไม่สามารถบันทึกได้", "error");
+    } finally {
+      setBookDraftSaving(false);
+    }
+  };
+
+  const downloadTextFile = (filename: string, content: string, mime = "text/plain;charset=utf-8") => {
+    const blob = new Blob(["\uFEFF" + content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    addToast(`ดาวน์โหลด ${filename} แล้ว`);
+  };
+
+  const exportRawTranscriptText = () => {
+    const body = fullTranscript.map((l) => `[${l.timestamp}] ${l.text}`).join("\n");
+    return `${activeTranscriptTitle}\nhttps://youtu.be/${activeTranscriptVideoId}\n\n${body}`;
+  };
+
+  const exportBookWordDoc = (markdownText: string) => {
+    const safeTitle = activeTranscriptTitle.replace(/[<>&]/g, "");
+    const htmlLines = markdownText
+      .split("\n")
+      .map((line) => {
+        const trimmed = line.trim();
+        if (!trimmed) return "<br/>";
+        if (trimmed.startsWith("## ")) return `<h2>${trimmed.slice(3)}</h2>`;
+        if (trimmed.startsWith("# ")) return `<h1>${trimmed.slice(2)}</h1>`;
+        if (trimmed.startsWith("> ")) return `<blockquote>${trimmed.slice(2)}</blockquote>`;
+        return `<p>${trimmed}</p>`;
+      })
+      .join("\n");
+
+    const docHtml = `<!DOCTYPE html><html lang="th"><head><meta charset="utf-8"><title>${safeTitle}</title><style>body{font-family:'TH Sarabun New','Noto Sans Thai',sans-serif;font-size:16pt;line-height:1.7;margin:2.5cm;}h1{font-size:20pt;}h2{font-size:18pt;margin-top:1.2em;}blockquote{border-left:3px solid #0f766e;padding-left:12px;color:#333;}</style></head><body>${htmlLines}</body></html>`;
+    const safeFile = (activeTranscriptVideoId || "draft") + "_book_draft.doc";
+    downloadTextFile(safeFile, docHtml, "application/msword;charset=utf-8");
+  };
+
+  const handleBulkSyncCC = async () => {
+    if (videos.length === 0) {
+      addToast("ไม่พบรายการวิดีโอ", "error");
+      return;
+    }
+
+    const transcribedSet = new Set(stats?.transcribed_ids || []);
+    const pendingVideos = videos.filter((v) => !transcribedSet.has(v.id));
+
+    if (pendingVideos.length === 0) {
+      addToast("วิดีโอทั้งหมดมีสคริปต์ครบแล้ว");
+      return;
+    }
+
+    if (!confirm(`ต้องการดึง CC ภาษาไทยสำหรับคลิปที่ยังไม่มีสคริปต์ ${pendingVideos.length} คลิปหรือไม่?`)) {
+      return;
+    }
+
+    let tokenToUse = ADMIN_SECRET;
+    if (!tokenToUse) {
+      const userInput = prompt("กรุณาใส่รหัสผ่าน Admin Secret เพื่อดำเนินการต่อ:");
+      if (!userInput) return;
+      tokenToUse = userInput;
+    }
+
+    setLoading(true);
+    setSyncProgress({ current: 0, total: pendingVideos.length });
+    let successCount = 0;
+    let failedCount = 0;
+    const batchSize = 8;
+
+    try {
+      for (let i = 0; i < pendingVideos.length; i += batchSize) {
+        const batchIds = pendingVideos.slice(i, i + batchSize).map((v) => v.id);
+        setSyncProgress({ current: i, total: pendingVideos.length });
+
+        const response = await fetch(`${API_BASE}/api/bulk-sync-cc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${tokenToUse}`,
+          },
+          body: JSON.stringify({ video_ids: batchIds }),
+        });
+
+        if (response.ok) {
+          const data = await response.json();
+          successCount += data.success || 0;
+          failedCount += data.failed || 0;
+        } else {
+          if (response.status === 401) {
+            addToast("รหัสผ่าน Admin ไม่ถูกต้อง", "error");
+            break;
+          }
+          failedCount += batchIds.length;
+        }
+
+        if (i + batchSize < pendingVideos.length) {
+          await new Promise((r) => setTimeout(r, 1000));
+        }
+      }
+      addToast(`ซิงค์เสร็จสิ้น สำเร็จ ${successCount} คลิป (ไม่พบ CC ${failedCount} คลิป)`);
+      fetchStats();
+    } catch (err: any) {
+      addToast(err.message || "การซิงค์ขัดข้อง", "error");
+    } finally {
+      setLoading(false);
+      setSyncProgress(null);
     }
   };
 
@@ -448,192 +633,89 @@ export function App() {
     );
   };
 
-  const toggleBookmark = (video_id: string, video_title: string, text: string, start: number, timestamp: string) => {
-    const isBookmarked = bookmarks.some(b => b.video_id === video_id && b.start === start);
-    if (isBookmarked) {
-      setBookmarks(bookmarks.filter(b => !(b.video_id === video_id && b.start === start)));
-      addToast("ลบออกจากรายการโปรดแล้ว", "success");
-    } else {
-      setBookmarks([
-        ...bookmarks,
-        {
-          video_id,
-          video_title,
-          text,
-          start,
-          timestamp,
-          bookmarked_at: Date.now()
-        }
-      ]);
-      addToast("บันทึกเป็นรายการโปรดแล้ว ⭐", "success");
-    }
-  };
-
-  const handleSummarizeVideo = async (videoId: string) => {
-    if (videoSummaries[videoId]?.loading) return;
-    setVideoSummaries(prev => ({
-      ...prev,
-      [videoId]: { loading: true }
-    }));
-    
-    try {
-      const response = await fetch(`${API_BASE}/api/summarize-video`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ video_id: videoId })
-      });
-      
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "ล้มเหลวในการสร้างสรุป");
-      
-      setVideoSummaries(prev => ({
-        ...prev,
-        [videoId]: { summary: data.summary, loading: false }
-      }));
-      addToast("สรุปเนื้อหาวิดีโอเรียบร้อย 📝", "success");
-    } catch (err: any) {
-      setVideoSummaries(prev => ({
-        ...prev,
-        [videoId]: { error: err.message, loading: false }
-      }));
-      addToast("การสรุปล้มเหลว", "error");
-    }
-  };
-
-  const handleCopyLink = (videoId: string, seconds: number) => {
-    const url = `https://youtu.be/${videoId}?t=${Math.floor(seconds)}`;
-    navigator.clipboard.writeText(url);
-    addToast("คัดลอกลิงก์ไปยังคลิปบอร์ดแล้ว!", "success");
-  };
-
-  const fetchFullTranscript = async (videoId: string, highlightStart?: number) => {
-    setActiveTranscriptVideoId(videoId);
-    setTranscriptLoading(true);
-    setFullTranscript([]);
-    if (highlightStart !== undefined) {
-      setHighlightedStart(highlightStart);
-    } else {
-      setHighlightedStart(null);
-    }
-    
-    const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 25000);
-
-    try {
-      const response = await fetch(`${API_BASE}/api/video-transcript`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ video_id: videoId, allow_live_fetch: false }),
-        signal: controller.signal,
-      });
-      
-      let data: any = {};
-      const contentType = response.headers.get("content-type");
-      if (contentType && contentType.includes("application/json")) {
-        data = await response.json();
-      } else {
-        const text = await response.text();
-        throw new Error(text || `HTTP error! Status: ${response.status}`);
-      }
-      
-      if (!response.ok) throw new Error(getErrorMessage(data.error, "ไม่สามารถดึง Transcript ได้"));
-      
-      const formatted = (data.transcript || []).map((t: any) => {
-        const start = parseFloat(t.start) || 0;
-        return {
-          text: t.text,
-          start,
-          timestamp: formatSeconds(start),
-          speaker: t.speaker
-        };
-      });
-      setFullTranscript(formatted);
-    } catch (err: any) {
-      const message = err?.name === "AbortError"
-        ? "โหลดสคริปต์นานเกินไป กรุณาลองใหม่อีกครั้ง"
-        : (err.message || "การดึง Transcript ล้มเหลว");
-      addToast(message, "error");
-      setActiveTranscriptVideoId(null);
-    } finally {
-      window.clearTimeout(timeoutId);
-      setTranscriptLoading(false);
-    }
-  };
-
-  const formatSeconds = (seconds: number): string => {
-    const secs = Math.floor(seconds);
-    const h = Math.floor(secs / 3600);
-    const m = Math.floor((secs % 3600) / 60);
-    const s = secs % 60;
-    if (m === 0) return "\u0E04\u0E32\u0E14\u0E27\u0E48\u0E32\u0E08\u0E30\u0E40\u0E2A\u0E23\u0E47\u0E08\u0E43\u0E19\u0E2D\u0E35\u0E01\u0E44\u0E21\u0E48\u0E16\u0E36\u0E07 1 \u0E19\u0E32\u0E17\u0E35";
-    if (h > 0) {
-      return `${h.toString().padStart(2, "0")}:${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
-    }
-    return `${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
-  };
-
   const filteredVideosForSelection = videos.filter((v) =>
     v.title.toLowerCase().includes(videoSearchText.toLowerCase())
   );
 
+  const transcribedSet = new Set(stats?.transcribed_ids || []);
+  const transcribedCount = stats?.transcribed_count || 0;
+  const pendingCount = Math.max(0, videos.length - transcribedCount);
+  const progressPercent =
+    videos.length > 0 ? Math.min(100, (transcribedCount / videos.length) * 100) : 0;
+
   return (
     <div className="container">
-      {/* Toast container */}
+      {/* Toasts */}
       <div className="toast-container">
         {toasts.map((toast) => (
           <div key={toast.id} className={`toast ${toast.type}`}>
-            <span>{toast.message}</span>
+            {toast.message}
           </div>
         ))}
       </div>
 
       {/* Header */}
       <header className="header">
-        <h1>YouTube Transcript Search</h1>
-        <p>ค้นหาข้อความ คำพูด และเนื้อหาภายในวิดีโอของช่องได้อย่างรวดเร็วและแม่นยำ</p>
+        <div className="logo-wrap">
+          <div className="logo-mark" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 48 48" fill="none">
+              <path d="M10 15.5C10 13.84 11.34 12.5 13 12.5H19.5C21.99 12.5 24 14.51 24 17V36C24 34.34 22.66 33 21 33H13C11.34 33 10 31.66 10 30V15.5Z" stroke="#FFFFFF" strokeWidth="2.8" strokeLinejoin="round"/>
+              <path d="M38 15.5C38 13.84 36.66 12.5 35 12.5H28.5C26.01 12.5 24 14.51 24 17V36C24 34.34 25.34 33 27 33H35C36.66 33 38 31.66 38 30V15.5Z" stroke="#FFFFFF" strokeWidth="2.8" strokeLinejoin="round"/>
+              <circle cx="24" cy="8.5" r="2.6" fill="#99F6E4"/>
+            </svg>
+          </div>
+          <div className="header-brand">{channelName}</div>
+        </div>
+        <h1>คลังค้นหาคำบรรยาย YouTube</h1>
+        <p>ค้นหาคำพูด ถามผู้ช่วย AI และเรียบเรียงสคริปต์ต่อยอดทำหนังสือได้ทันที</p>
       </header>
 
-      {/* Tabs */}
-      <div className="tabs-nav">
+      {/* Navigation Tabs */}
+      <nav className="tabs-nav" aria-label="เมนูหลัก">
         <button
           type="button"
           className={`tab-btn ${activeTab === "search" ? "active" : ""}`}
           onClick={() => setActiveTab("search")}
         >
-          🔍 ค้นหาในวิดีโอ
+          ค้นหาในคลิป
         </button>
         <button
           type="button"
           className={`tab-btn ${activeTab === "chat" ? "active" : ""}`}
           onClick={() => setActiveTab("chat")}
         >
-          💬 แชทบอท AI
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === "dashboard" ? "active" : ""}`}
-          onClick={() => setActiveTab("dashboard")}
-        >
-          📊 ความคืบหน้าทำสคริปต์
+          ถามผู้ช่วย AI
         </button>
         <button
           type="button"
           className={`tab-btn ${activeTab === "bookmarks" ? "active" : ""}`}
           onClick={() => setActiveTab("bookmarks")}
         >
-          ⭐ รายการโปรด ({bookmarks.length})
+          รายการโปรด
+          {bookmarks.length > 0 && <span className="tab-count">{bookmarks.length}</span>}
         </button>
-      </div>
+        <button
+          type="button"
+          className={`tab-btn ${activeTab === "dashboard" ? "active" : ""}`}
+          onClick={() => setActiveTab("dashboard")}
+        >
+          สถานะสคริปต์
+        </button>
+      </nav>
 
-      {activeTab === "search" ? (
+      {/* TAB 1: SEARCH */}
+      {activeTab === "search" && (
         <>
-          {/* Main Search Panel */}
           <div className="search-container">
             <form onSubmit={handleSearch} className="search-box">
               <input
                 type="text"
                 className="search-input"
-                placeholder="พิมพ์ประโยคหรือคำที่ต้องการค้นหา เช่น 'ความศรัทธา', 'น้ำสะอาด'..."
+                placeholder={
+                  searchMode === "ai"
+                    ? "พิมพ์เล่าคร่าวๆ ได้เลย เช่น อาจารย์อามีนพูดเรื่องผู้อ้างตัวเป็นนบีหลังนบีเสีย..."
+                    : "พิมพ์คำหรือประโยคที่ต้องการค้นหา เช่น ซุนนะฮ์, เตาฮีด, التوحيد..."
+                }
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
               />
@@ -642,743 +724,636 @@ export function App() {
               </button>
             </form>
 
-            {/* Trending Searches */}
-            <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center", fontSize: "0.8rem", color: "var(--t2)", marginTop: "-0.25rem" }}>
-              <span style={{ fontWeight: 500 }}>🔥 คำค้นหายอดฮิต:</span>
-              {["ซุนนะฮ์", "ดุอาอ์", "การอาบน้ำละหมาด", "ความศรัทธา", "วันกิยามะฮ์"].map((term, idx) => (
-                <span
-                  key={idx}
-                  className="history-tag"
-                  style={{ background: 'var(--bg3)', borderColor: 'var(--br2)', margin: 0 }}
+            {/* Search Mode Toggle */}
+            <div className="mode-row">
+              <span className="chips-label">โหมดค้นหา:</span>
+              <div className="mode-toggle" role="group" aria-label="โหมดการค้นหา">
+                <button
+                  type="button"
+                  className={`mode-btn ${searchMode === "exact" ? "active" : ""}`}
+                  onClick={() => {
+                    setSearchMode("exact");
+                    if (searchQuery.trim()) handleSearch(undefined, searchQuery, "exact");
+                  }}
+                >
+                  ตรงคำค้น (แม่นยำ)
+                </button>
+                <button
+                  type="button"
+                  className={`mode-btn ${searchMode === "smart" ? "active" : ""}`}
+                  onClick={() => {
+                    setSearchMode("smart");
+                    if (searchQuery.trim()) handleSearch(undefined, searchQuery, "smart");
+                  }}
+                >
+                  รวมคำพ้อง / สะกดใกล้เคียง
+                </button>
+                <button
+                  type="button"
+                  className={`mode-btn ${searchMode === "ai" ? "active" : ""}`}
+                  onClick={() => {
+                    setSearchMode("ai");
+                    if (searchQuery.trim()) handleSearch(undefined, searchQuery, "ai");
+                  }}
+                >
+                  ค้นหาด้วย AI (จำได้คร่าวๆ)
+                </button>
+              </div>
+            </div>
+
+            {/* Quick topic suggestions */}
+            <div className="chips-row">
+              <span className="chips-label">คำค้นยอดนิยม:</span>
+              {QUICK_TOPICS.map((term) => (
+                <button
+                  key={term}
+                  type="button"
+                  className="chip"
                   onClick={() => {
                     setSearchQuery(term);
                     handleSearch(undefined, term);
                   }}
                 >
                   {term}
-                </span>
+                </button>
               ))}
             </div>
 
-            {/* Status indicator / Summary info */}
-            <div className="status-bar">
-              <div className="status-badge">
-                <span className="dot"></span>
-                <span>
-                  {loading && videos.length === 0
-                    ? "กำลังดึงรายการวิดีโอ..."
-                    : `ช่อง: ${channelName} (${selectedVideoIds.length}/${videos.length} คลิปเลือกอยู่)`}
-                </span>
-              </div>
-              {searchHistory.length > 0 && (
-                <div className="history-row">
-                  {searchHistory.map((h) => (
-                    <span
-                      key={h}
-                      className="history-tag"
-                      onClick={() => {
-                        setSearchQuery(h);
-                        handleSearch(undefined, h);
-                      }}
-                    >
-                      {h}
-                    </span>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {error && (
-              <div style={{ padding: "0.75rem 1rem", background: "rgba(239, 68, 68, 0.08)", border: "1px solid var(--error)", borderRadius: "8px", fontSize: "0.9rem", color: "var(--error)" }}>
-                {error}
+            {/* Recent History */}
+            {searchHistory.length > 0 && (
+              <div className="chips-row">
+                <span className="chips-label">ค้นหาล่าสุด:</span>
+                {searchHistory.map((h) => (
+                  <button
+                    key={h}
+                    type="button"
+                    className="chip"
+                    onClick={() => {
+                      setSearchQuery(h);
+                      handleSearch(undefined, h);
+                    }}
+                  >
+                    {h}
+                  </button>
+                ))}
               </div>
             )}
 
-            {/* Collapsible Filters Setup */}
-            <div className="collapsible-section">
-              <div
-                className="collapsible-header"
+            {/* Status bar & filter toggle */}
+            <div className="status-bar">
+              <div className="status-left">
+                <span className={`dot ${videosLoading ? "loading" : ""}`} />
+                <span>
+                  {videosLoading
+                    ? "กำลังโหลดรายการวิดีโอ..."
+                    : videos.length > 0
+                    ? `พร้อมค้นหาจาก ${selectedVideoIds.length || videos.length} / ${videos.length} วิดีโอ`
+                    : "พร้อมค้นหาจากฐานข้อมูลทั้งหมด"}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost"
                 onClick={() => setIsFilterExpanded(!isFilterExpanded)}
               >
-                <span>⚙️ การตั้งค่าและตัวกรองช่อง/วิดีโอ</span>
-                <span style={{ fontSize: "0.8rem" }}>{isFilterExpanded ? "▲ ซ่อน" : "▼ แสดง"}</span>
-              </div>
+                {isFilterExpanded ? "ซ่อนตัวกรอง ▲" : "ตัวกรองวิดีโอ ▼"}
+              </button>
+            </div>
 
-              {isFilterExpanded && (
-                <div className="collapsible-content">
-                  {/* Channel Input Field */}
-                  <div style={{ display: "flex", gap: "0.75rem", marginBottom: "1.25rem", alignItems: "flex-end" }}>
-                    <div style={{ flex: 1 }}>
-                      <label style={{ display: "block", fontSize: "0.8rem", color: "var(--text-secondary)", marginBottom: "0.35rem" }}>
-                        ชื่อช่อง YouTube
-                      </label>
-                      <input
-                        type="text"
-                        className="video-search-input"
-                        style={{ margin: 0 }}
-                        value={channelName}
-                        onChange={(e) => setChannelName(e.target.value)}
-                        placeholder="เช่น @AssabiqoonPublisher"
-                      />
-                    </div>
-                    <button
-                      type="button"
-                      className="btn btn-secondary"
-                      style={{ height: "38px", padding: "0 1rem" }}
-                      onClick={() => fetchVideos(channelName)}
-                      disabled={loading}
-                    >
-                      โหลดใหม่
-                    </button>
-                  </div>
+            {error && <div className="alert-error">{error}</div>}
 
-                  {/* Threshold Settings */}
-                  <div style={{ marginBottom: "1.25rem" }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.8rem", color: "var(--text-secondary)", marginBottom: "0.35rem" }}>
-                      <span>ระดับความคล้ายคลึงของคำ (Fuzzy Match Threshold)</span>
-                      <span>{localThreshold}%</span>
-                    </div>
-                    <input
-                      type="range"
-                      min="60"
-                      max="100"
-                      value={localThreshold}
-                      onChange={(e) => setLocalThreshold(parseInt(e.target.value))}
-                      style={{ width: "100%", accentColor: "var(--text-primary)" }}
-                    />
-                  </div>
-
-                  {/* Video selection checklists */}
-                  <div>
-                    <div className="video-selection-header">
-                      <span style={{ fontSize: "0.85rem", fontWeight: "600" }}>เลือกวิดีโอที่จะค้นหา</span>
-                      <button
-                        type="button"
-                        className="copy-btn"
-                        onClick={handleToggleSelectAll}
-                      >
-                        {selectedVideoIds.length === videos.length ? "ล้างทั้งหมด" : "เลือกทั้งหมด"}
-                      </button>
-                    </div>
+            {/* Collapsible Filter Panel */}
+            {isFilterExpanded && (
+              <div className="filter-panel">
+                <div style={{ display: "flex", gap: "0.6rem", alignItems: "flex-end" }}>
+                  <div style={{ flex: 1 }}>
+                    <label className="field-label">ชื่อช่อง YouTube</label>
                     <input
                       type="text"
-                      className="video-search-input"
-                      placeholder="ค้นหาชื่อวิดีโอในรายการด้านล่างเพื่อเลือก..."
-                      value={videoSearchText}
-                      onChange={(e) => setVideoSearchText(e.target.value)}
+                      className="text-input"
+                      value={channelName}
+                      onChange={(e) => setChannelName(e.target.value)}
+                      placeholder="เช่น @AssabiqoonPublisher"
                     />
-                    <div className="video-grid-scroll">
-                      {filteredVideosForSelection.length === 0 ? (
-                        <div style={{ padding: "1rem", textAlign: "center", fontSize: "0.85rem", color: "var(--text-muted)" }}>
-                          ไม่พบวิดีโอที่ตรงกัน
-                        </div>
-                      ) : (
-                        <div className="video-grid">
-                          {filteredVideosForSelection.map((video) => {
-                            const isSelected = selectedVideoIds.includes(video.id);
-                            return (
-                              <div
-                                key={video.id}
-                                className={`video-card ${isSelected ? "selected" : ""}`}
-                                onClick={() => toggleVideoSelection(video.id)}
-                              >
-                                <div className="video-card-checkbox-wrapper">
-                                  <input
-                                    type="checkbox"
-                                    checked={isSelected}
-                                    onChange={() => {}} // Toggle handled by row click
-                                  />
-                                </div>
-                                <img
-                                  src={video.thumbnail}
-                                  alt={video.title}
-                                  className="video-card-thumbnail"
-                                />
-                                <div className="video-card-info">
-                                  <span className="video-card-title">{video.title}</span>
-                                  <span className="video-card-date">{video.published_at}</span>
-                                </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => fetchVideos(channelName)}
+                    disabled={videosLoading}
+                  >
+                    โหลดใหม่
+                  </button>
+                </div>
+
+                <div>
+                  <div className="video-selection-header">
+                    <span className="field-label" style={{ margin: 0 }}>
+                      เลือกวิดีโอที่ต้องการค้นหา ({selectedVideoIds.length}/{videos.length})
+                    </span>
+                    <button type="button" className="link-btn active" onClick={handleToggleSelectAll}>
+                      {selectedVideoIds.length === videos.length ? "ล้างทั้งหมด" : "เลือกทั้งหมด"}
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    className="text-input"
+                    style={{ marginBottom: "0.65rem" }}
+                    placeholder="พิมพ์กรองชื่อวิดีโอ..."
+                    value={videoSearchText}
+                    onChange={(e) => setVideoSearchText(e.target.value)}
+                  />
+                  <div className="video-grid-scroll">
+                    {filteredVideosForSelection.length === 0 ? (
+                      <div style={{ textAlign: "center", padding: "1.5rem", fontSize: "0.85rem", color: "var(--text-muted)" }}>
+                        ไม่พบวิดีโอที่ตรงกัน
+                      </div>
+                    ) : (
+                      <div className="video-grid">
+                        {filteredVideosForSelection.slice(0, 60).map((video) => {
+                          const isSelected = selectedVideoIds.includes(video.id);
+                          return (
+                            <div
+                              key={video.id}
+                              className={`video-card ${isSelected ? "selected" : ""}`}
+                              onClick={() => toggleVideoSelection(video.id)}
+                            >
+                              <div className="video-card-checkbox-wrapper">
+                                <input type="checkbox" checked={isSelected} onChange={() => {}} />
                               </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
+                              <img
+                                src={video.thumbnail}
+                                alt={video.title}
+                                className="video-card-thumbnail"
+                                loading="lazy"
+                              />
+                              <div className="video-card-info">
+                                <span className="video-card-title">{video.title}</span>
+                                <span className="video-card-date">{video.published_at}</span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 </div>
-              )}
-            </div>
+              </div>
+            )}
           </div>
 
           {/* Search Results */}
           <div className="results-section">
-            {searchResults.length > 0 && !loading && (
-              <div className="results-header">
-                พบผลลัพธ์ทั้งหมด {searchResults.length} วิดีโอ
-              </div>
-            )}
-            
             {loading && (
               <>
                 {[1, 2, 3].map((n) => (
                   <div key={n} className="skeleton-card">
                     <div className="skeleton-header">
-                      <div className="skeleton skeleton-thumb"></div>
+                      <div className="skeleton skeleton-thumb" />
                       <div className="skeleton-lines">
-                        <div className="skeleton skeleton-line medium"></div>
-                        <div className="skeleton skeleton-line short"></div>
+                        <div className="skeleton skeleton-line medium" />
+                        <div className="skeleton skeleton-line short" />
                       </div>
                     </div>
-                    <div className="skeleton-lines" style={{ padding: '0 0.5rem' }}>
-                      <div className="skeleton skeleton-line long"></div>
-                      <div className="skeleton skeleton-line medium"></div>
+                    <div className="skeleton-lines">
+                      <div className="skeleton skeleton-line long" />
+                      <div className="skeleton skeleton-line medium" />
                     </div>
                   </div>
                 ))}
               </>
             )}
-            
-            {!loading && searchResults.map((result) => {
-              const videoInfo = videos.find((v) => v.id === result.video_id);
-              const title = (result as any).title || (videoInfo ? videoInfo.title : result.video_id);
-              const thumbnail = (result as any).thumbnail || (videoInfo ? videoInfo.thumbnail : "");
-              const isTranscriptMissing = (result as any).transcript_missing;
-              const summaryState = videoSummaries[result.video_id];
 
-              return (
-                <div key={result.video_id} className="result-card">
-                  <div className="result-card-header">
-                    {thumbnail && (
-                      <img
-                        src={thumbnail}
-                        alt={title}
-                        className="result-card-thumbnail"
-                      />
-                    )}
-                    <div className="result-card-info">
-                      <h3 className="result-card-title">
-                        {title}
-                      </h3>
-                      <div className="result-card-actions">
-                        {!isTranscriptMissing && (
-                          <button
-                            type="button"
-                            className="result-card-btn"
-                            onClick={() => fetchFullTranscript(result.video_id)}
-                          >
-                            📖 ดูคำแปล/สคริปต์เต็ม
-                          </button>
-                        )}
-                        {!isTranscriptMissing && (
-                          <button
-                            type="button"
-                            className="result-card-btn"
-                            onClick={() => handleSummarizeVideo(result.video_id)}
-                            disabled={summaryState?.loading}
-                          >
-                            📝 {summaryState?.loading ? "กำลังสรุป..." : "สรุปด้วย AI"}
-                          </button>
-                        )}
-                        <a
-                          href={`https://youtu.be/${result.video_id}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="result-card-btn"
-                          style={{ textDecoration: "none" }}
-                        >
-                          🔗 เปิดใน YouTube
-                        </a>
-                      </div>
-                    </div>
+            {!loading && aiHint && (
+              <div className="ai-hint-banner">
+                <div className="ai-hint-text">{aiHint}</div>
+                {expandedTerms.length > 0 && (
+                  <div className="ai-hint-terms">
+                    คำที่ AI ใช้ค้นหา: {expandedTerms.slice(0, 8).join(" · ")}
                   </div>
+                )}
+              </div>
+            )}
 
-                  {summaryState?.summary && (
-                    <div className="ai-summary-box">
-                      <h4 style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.85rem', marginBottom: '0.35rem', color: 'var(--teal)' }}>
-                        ✨ สรุปเนื้อหาด้วย AI (3 หัวข้อสำคัญ):
-                      </h4>
-                      <div style={{ whiteSpace: 'pre-wrap', fontSize: '0.8rem', color: 'var(--text)' }}>
-                        {summaryState.summary}
-                      </div>
-                    </div>
-                  )}
+            {!loading && searchResults.length > 0 && (
+              <>
+                <div className="results-header">
+                  <span>พบผลลัพธ์ทั้งหมด {searchResults.length} วิดีโอ</span>
+                </div>
 
-                  <div className="result-matches">
-                    {isTranscriptMissing ? (
-                      <div style={{ padding: "1rem", fontSize: "0.85rem", color: "var(--t3)", display: "flex", flexDirection: "column", gap: "0.5rem" }}>
-                        <span>🔍 YouTube พบว่าวิดีโอนี้น่าจะเกี่ยวข้อง แต่ยังไม่มีสคริปต์ในฐานข้อมูลของเรา</span>
-                        <span style={{ fontSize: "0.8rem", color: "var(--t3)" }}>
-                          คลิก "เปิดใน YouTube" เพื่อดูวิดีโอโดยตรง หรือรอสักครู่ในขณะที่เรากำลังเพิ่มสคริปต์ให้ครบ
-                        </span>
-                      </div>
-                    ) : (
-                      result.matches.map((match, idx) => {
-                        const isBookmarked = bookmarks.some(b => b.video_id === result.video_id && b.start === match.start);
-                        return (
-                          <div key={idx} className="match-row">
+                {searchResults.map((result) => {
+                  const videoInfo = videos.find((v) => v.id === result.video_id);
+                  const title = (result as any).title || videoInfo?.title || `วิดีโอ ${result.video_id}`;
+                  const thumbnail =
+                    (result as any).thumbnail ||
+                    videoInfo?.thumbnail ||
+                    `https://img.youtube.com/vi/${result.video_id}/mqdefault.jpg`;
+                  const summaryState = videoSummaries[result.video_id];
+
+                  return (
+                    <article key={result.video_id} className="result-card">
+                      <div className="result-card-header">
+                        <img
+                          src={thumbnail}
+                          alt={title}
+                          className="result-card-thumbnail"
+                          loading="lazy"
+                        />
+                        <div className="result-card-info">
+                          <h3 className="result-card-title">
+                            {title}
+                            {result.title_matched && (
+                              <span className="title-match-pill">
+                                {searchMode === "ai" ? "ตรงวิทยากร" : "ตรงชื่อคลิป"}
+                              </span>
+                            )}
+                          </h3>
+                          {result.ai_reason && (
+                            <p className="ai-reason-line">{result.ai_reason}</p>
+                          )}
+                          <div className="result-card-actions">
+                            <button
+                              type="button"
+                              className="action-btn"
+                              onClick={() => fetchFullTranscript(result.video_id, undefined, title)}
+                            >
+                              อ่านสคริปต์ / ถอดเทปทำหนังสือ
+                            </button>
+                            <button
+                              type="button"
+                              className="action-btn"
+                              onClick={() => handleSummarizeVideo(result.video_id)}
+                              disabled={summaryState?.loading}
+                            >
+                              {summaryState?.loading ? "กำลังสรุป..." : "สรุปด้วย AI"}
+                            </button>
                             <a
-                              href={`https://youtu.be/${result.video_id}?t=${Math.floor(match.start)}`}
+                              href={`https://youtu.be/${result.video_id}`}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="match-time"
+                              className="action-btn"
                             >
-                              ▶ {match.timestamp}
+                              เปิดใน YouTube ↗
                             </a>
-                            <div className="match-text-container">
-                              <p className="match-text">
-                                {match.speaker && (
-                                  <strong style={{ color: "var(--teal)", marginRight: "0.5rem" }}>
-                                    [🗣️ {match.speaker}]:
-                                  </strong>
-                                )}
-                                "
-                                {(() => {
-                                  if (!searchQuery.trim()) return match.text;
-                                  const escaped = searchQuery.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-                                  const parts = match.text.split(new RegExp(`(${escaped})`, 'gi'));
-                                  return parts.map((part, i) => 
-                                    part.toLowerCase() === searchQuery.trim().toLowerCase() 
-                                      ? <mark key={i} className="glow">{part}</mark> 
-                                      : part
-                                  );
-                                })()}
-                                "
-                              </p>
-                              <div className="match-meta">
-                                <span className={`badge ${match.match_type}`}>
-                                  {match.match_type === "exact" && "ตรงเป๊ะ"}
-                                  {match.match_type === "partial" && "ตรงบางส่วน"}
-                                  {match.match_type === "fuzzy" && "ใกล้เคียง"}
-                                  {match.match_type === "semantic" && "ค้นหาด้วยความหมาย"}
-                                  {match.match_type === "estimated" && "คาดการณ์ตำแหน่ง"}
-                                  {match.match_type !== "exact" && match.match_type !== "partial" && match.match_type !== "fuzzy" && match.match_type !== "semantic" && match.match_type !== "estimated" && match.match_type}
-                                  {" "}
-                                  ({Math.round(match.score)}%)
-                                </span>
-                                <span style={{ color: "var(--text-muted)" }}>•</span>
-                                {match.match_type !== "estimated" ? (
+                          </div>
+                        </div>
+                      </div>
+
+                      {summaryState?.summary && (
+                        <div className="ai-summary-box">
+                          <div className="ai-summary-title">สรุปประเด็นสำคัญด้วย AI</div>
+                          <div className="ai-summary-body">{summaryState.summary}</div>
+                        </div>
+                      )}
+
+                      <div className="result-matches">
+                        {result.matches.map((match, idx) => {
+                          const isBookmarked = bookmarks.some(
+                            (b) => b.video_id === result.video_id && b.start === match.start
+                          );
+                          return (
+                            <div key={idx} className="match-row">
+                              <a
+                                href={`https://youtu.be/${result.video_id}?t=${Math.floor(match.start)}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="match-time"
+                                title="เปิด YouTube ที่ช่วงเวลานี้"
+                              >
+                                ▶ {match.timestamp}
+                              </a>
+                              <div className="match-text-container">
+                                <p className="match-text">
+                                  {match.speaker && (
+                                    <strong style={{ color: "var(--accent)", marginRight: "0.4rem" }}>
+                                      [{match.speaker}]
+                                    </strong>
+                                  )}
+                                  "
+                                  {(() => {
+                                    if (!searchQuery.trim()) return match.text;
+                                    const escaped = searchQuery
+                                      .trim()
+                                      .replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+                                    const parts = match.text.split(new RegExp(`(${escaped})`, "gi"));
+                                    return parts.map((part, i) =>
+                                      part.toLowerCase() === searchQuery.trim().toLowerCase() ? (
+                                        <mark key={i}>{part}</mark>
+                                      ) : (
+                                        part
+                                      )
+                                    );
+                                  })()}
+                                  "
+                                </p>
+                                <div className="match-meta">
+                                  <span className={`badge ${match.match_type}`}>
+                                    {match.match_type === "exact"
+                                      ? "ตรงเป๊ะ"
+                                      : match.match_type === "partial"
+                                      ? "สะกดใกล้เคียง"
+                                      : match.match_type === "semantic"
+                                      ? "ความหมายใกล้เคียง"
+                                      : "คำพ้อง"}{" "}
+                                    • {Math.round(match.score)}%
+                                  </span>
+                                  <span>·</span>
                                   <button
                                     type="button"
-                                    className="copy-btn"
+                                    className="link-btn"
                                     onClick={() => handleCopyLink(result.video_id, match.start)}
                                   >
                                     คัดลอกลิงก์
                                   </button>
-                                ) : (
-                                  <span style={{ color: "var(--t3)", fontSize: "0.75rem" }}>
-                                    (กรุณากดเปิดเพื่อฟัง/ดูตำแหน่งจริง)
-                                  </span>
-                                )}
-                                <span style={{ color: "var(--text-muted)" }}>•</span>
-                                <button
-                                  type="button"
-                                  className="copy-btn"
-                                  onClick={() => toggleBookmark(result.video_id, title, match.text, match.start, match.timestamp)}
-                                  style={{ color: isBookmarked ? 'var(--teal)' : 'var(--t3)' }}
-                                >
-                                  {isBookmarked ? "⭐ บันทึกแล้ว" : "☆ บันทึก"}
-                                </button>
-                                <span style={{ color: "var(--text-muted)" }}>•</span>
-                                <button
-                                  type="button"
-                                  className="copy-btn"
-                                  onClick={() => fetchFullTranscript(result.video_id, match.start)}
-                                >
-                                  📖 ดูบริบทในสคริปต์
-                                </button>
+                                  <span>·</span>
+                                  <button
+                                    type="button"
+                                    className={`link-btn ${isBookmarked ? "active" : ""}`}
+                                    onClick={() =>
+                                      toggleBookmark(
+                                        result.video_id,
+                                        title,
+                                        match.text,
+                                        match.start,
+                                        match.timestamp
+                                      )
+                                    }
+                                  >
+                                    {isBookmarked ? "บันทึกแล้ว" : "บันทึก"}
+                                  </button>
+                                  <span>·</span>
+                                  <button
+                                    type="button"
+                                    className="link-btn"
+                                    onClick={() => fetchFullTranscript(result.video_id, match.start)}
+                                  >
+                                    ดูบริบท
+                                  </button>
+                                </div>
                               </div>
                             </div>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-                </div>
-              );
-            })}
+                          );
+                        })}
+                      </div>
+                    </article>
+                  );
+                })}
+              </>
+            )}
 
-            {searchResults.length === 0 && searchQuery.trim() && !loading && (
-              <div style={{ textAlign: "center", padding: "3rem 0", color: "var(--text-muted)" }}>
-                ไม่พบคำพูดที่ตรงกับคำค้นหาของคุณ
+            {!loading && hasSearched && searchResults.length === 0 && (
+              <div className="empty-state">
+                <div className="empty-state-title">ไม่พบคำพูดที่ตรงกับ "{searchQuery}"</div>
+                <div className="empty-state-sub">
+                  ลองเปลี่ยนคำค้นหาให้สั้นลง หรือสลับไปแท็บ "ถามผู้ช่วย AI" เพื่อให้ AI ช่วยค้นหาจากความหมาย
+                </div>
               </div>
             )}
           </div>
         </>
-      ) : activeTab === "chat" ? (
-        <div style={{ animation: "slideIn 0.25s ease-out" }}>
+      )}
+
+      {/* TAB 2: AI CHAT */}
+      {activeTab === "chat" && (
+        <div className="tab-panel-motion">
           <ChatInterface videos={videos} />
         </div>
-      ) : activeTab === "bookmarks" ? (
-        <div className="bookmarks-container" style={{ animation: "slideIn 0.25s ease-out" }}>
-          <div className="results-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
-            <span>⭐ รายการโปรดที่บันทึกไว้ ({bookmarks.length} ประโยค)</span>
+      )}
+
+      {/* TAB 3: BOOKMARKS */}
+      {activeTab === "bookmarks" && (
+        <div className="tab-panel-motion">
+          <div className="results-header">
+            <span>ประโยคที่บันทึกไว้ ({bookmarks.length})</span>
             {bookmarks.length > 0 && (
-              <button 
-                type="button" 
-                className="copy-btn" 
-                style={{ color: 'var(--error)' }}
-                onClick={() => { if(confirm("ล้างรายการโปรดทั้งหมดหรือไม่?")) setBookmarks([]); }}
+              <button
+                type="button"
+                className="link-btn danger"
+                onClick={() => {
+                  if (confirm("ต้องการล้างรายการโปรดทั้งหมดหรือไม่?")) setBookmarks([]);
+                }}
               >
                 ล้างทั้งหมด
               </button>
             )}
           </div>
-          
+
           {bookmarks.length === 0 ? (
-            <div style={{ textAlign: "center", padding: "4rem 0", color: "var(--text-muted)" }}>
-              <div style={{ fontSize: "2.5rem", marginBottom: "0.5rem" }}>⭐</div>
-              ยังไม่มีประโยคที่บันทึกไว้<br />
-              <span style={{ fontSize: "0.85rem", marginTop: '0.5rem', display: 'block' }}>คุณสามารถแตะ ☆ บันทึก ที่ใต้ข้อความในผลการค้นหาเพื่อเก็บไว้ที่นี่</span>
+            <div className="empty-state">
+              <div className="empty-state-title">ยังไม่มีรายการโปรด</div>
+              <div className="empty-state-sub">
+                กดปุ่ม "บันทึก" ใต้ประโยคที่ต้องการจากผลการค้นหาเพื่อเก็บไว้อ่านภายหลัง
+              </div>
             </div>
           ) : (
-            <div className="bookmarks-list">
-              {bookmarks.map((bookmark, idx) => (
-                <div key={idx} className="result-card" style={{ padding: '1.25rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '1rem' }}>
-                    <div>
-                      <h4 style={{ fontSize: '0.95rem', fontWeight: 500, color: 'var(--text)', marginBottom: '0.25rem' }}>
-                        {bookmark.video_title}
-                      </h4>
-                      <p style={{ fontSize: '0.7rem', color: 'var(--t3)' }}>
-                        บันทึกเมื่อ: {new Date(bookmark.bookmarked_at).toLocaleDateString('th-TH')} {new Date(bookmark.bookmarked_at).toLocaleTimeString('th-TH')}
-                      </p>
+            bookmarks.map((bookmark, idx) => (
+              <div key={idx} className="result-card" style={{ padding: "1.1rem 1.25rem" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", gap: "1rem", marginBottom: "0.75rem" }}>
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: "0.95rem", color: "var(--text)" }}>
+                      {bookmark.video_title}
                     </div>
-                    <button 
-                      type="button" 
-                      className="result-card-btn" 
-                      style={{ color: 'var(--error)', borderColor: 'rgba(239, 68, 68, 0.2)' }}
-                      onClick={() => setBookmarks(bookmarks.filter(b => !(b.video_id === bookmark.video_id && b.start === bookmark.start)))}
-                    >
-                      ลบออก
-                    </button>
+                    <div style={{ fontSize: "0.76rem", color: "var(--text-muted)" }}>
+                      บันทึกเมื่อ {new Date(bookmark.bookmarked_at).toLocaleDateString("th-TH")}{" "}
+                      {new Date(bookmark.bookmarked_at).toLocaleTimeString("th-TH")}
+                    </div>
                   </div>
-                  
-                  <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', background: 'var(--bg2)', padding: '0.75rem', borderRadius: '8px' }}>
-                    <a
-                      href={`https://youtu.be/${bookmark.video_id}?t=${Math.floor(bookmark.start)}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="match-time"
-                    >
-                      ▶ {bookmark.timestamp}
-                    </a>
-                    <p style={{ fontSize: '0.85rem', color: 'var(--t2)', flex: 1, margin: 0, fontWeight: 300 }}>
-                      "{bookmark.text}"
-                    </p>
-                  </div>
+                  <button
+                    type="button"
+                    className="link-btn danger"
+                    onClick={() =>
+                      setBookmarks(
+                        bookmarks.filter(
+                          (b) => !(b.video_id === bookmark.video_id && b.start === bookmark.start)
+                        )
+                      )
+                    }
+                  >
+                    ลบออก
+                  </button>
                 </div>
-              ))}
-            </div>
+                <div style={{ display: "flex", gap: "0.75rem", alignItems: "flex-start" }}>
+                  <a
+                    href={`https://youtu.be/${bookmark.video_id}?t=${Math.floor(bookmark.start)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="match-time"
+                  >
+                    ▶ {bookmark.timestamp}
+                  </a>
+                  <p className="match-text" style={{ margin: 0 }}>
+                    "{bookmark.text}"
+                  </p>
+                </div>
+              </div>
+            ))
           )}
         </div>
-      ) : (
-        /* Cartoon Dashboard Panel */
-        <div className="cartoon-dashboard" style={{ animation: "slideIn 0.25s ease-out" }}>
-          <div className="cartoon-mascot-container">
-            <img src="/assets/mascot_robot.png" alt="AI Mascot" className="cartoon-mascot" />
+      )}
+
+      {/* TAB 4: MINIMAL DASHBOARD */}
+      {activeTab === "dashboard" && (
+        <div className="dashboard-section">
+          <div className="stats-grid">
+            <div className="stat-card">
+              <span className="stat-label">วิดีโอทั้งหมดในช่อง</span>
+              <span className="stat-value">{videos.length.toLocaleString()}</span>
+            </div>
+            <div className="stat-card">
+              <span className="stat-label">มีสคริปต์พร้อมค้นหา</span>
+              <span className="stat-value accent">
+                {statsLoading ? "..." : transcribedCount.toLocaleString()}
+              </span>
+            </div>
+            <div className="stat-card">
+              <span className="stat-label">รอถอดความ</span>
+              <span className="stat-value">
+                {statsLoading ? "..." : pendingCount.toLocaleString()}
+              </span>
+            </div>
           </div>
-          {/* Sequential CC Sync Progress State */}
-          {syncProgress && (
-            <div className="live-status-card active" style={{ marginBottom: "1rem" }}>
-              <div className="live-status-header">
-                <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
-                  <span className="live-pulse-dot running"></span>
-                  <span style={{ fontWeight: "600", fontSize: "0.9rem" }}>
-                    กำลังดูดข้อมูล CC ภาษาไทยเบื้องหลัง (Live)...
-                  </span>
-                </div>
-              </div>
-              <div className="live-status-body">
-                <div className="live-progress-bar-wrapper">
-                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.8rem", marginBottom: "0.35rem" }}>
-                    <span style={{ color: "var(--teal)", fontWeight: "500" }}>
-                      กำลังซิงค์ทีละ 8 คลิป...
-                    </span>
-                    <span style={{ fontWeight: "600" }}>
-                      คลิปที่ {syncProgress.current}/{syncProgress.total} ({syncProgress.total > 0 ? Math.round((syncProgress.current / syncProgress.total) * 100) : 0}%)
-                    </span>
-                  </div>
-                  <div className="live-progress-bg">
-                    <div 
-                      className="live-progress-fill" 
-                      style={{ width: `${syncProgress.total > 0 ? (syncProgress.current / syncProgress.total) * 100 : 0}%` }}
-                    ></div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
 
-          {/* Active Transcription Task Indicator */}
-          {transcriptionStatus && !syncProgress && (
-            <div className={`cartoon-status-card ${transcriptionStatus.status === "running" ? "running" : ""}`}>
-              <div className="live-status-header">
-                <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
-                  <span className={`live-pulse-dot ${transcriptionStatus.status === "running" ? "running" : "idle"}`}></span>
-                  <span style={{ fontWeight: "600", fontSize: "0.9rem" }}>
-                    {transcriptionStatus.status === "running" ? "กำลังถอดความศาสนาอิสลามเบื้องหลัง (Live)" : "ระบบถอดความเบื้องหลัง: สแตนด์บาย"}
-                  </span>
-                </div>
-                <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end" }}>
-                  {transcriptionStatus.last_updated > 0 && (
-                    <span style={{ fontSize: "0.75rem", color: "var(--t3)" }}>
-                      อัปเดตล่าสุด: {new Date(transcriptionStatus.last_updated * 1000).toLocaleTimeString("th-TH")}
-                    </span>
-                  )}
-                  {transcriptionStatus.status === "running" && (
-                    <span style={{ fontSize: "0.75rem", color: "var(--primary)", fontWeight: "500", marginTop: "2px" }}>
-                      ⏳ {formatETA(transcriptionStatus.eta_seconds)}
-                    </span>
-                  )}
-                </div>
-              </div>
-              
-              {transcriptionStatus.status === "running" ? (
-                <div className="live-status-body">
-                  <div className="live-video-info">
-                    <span className="live-video-label">วิดีโอปัจจุบัน:</span>
-                    <span className="live-video-title" title={transcriptionStatus.current_video_title}>
-                      {transcriptionStatus.current_video_title || "ไม่ทราบชื่อคลิป"}
-                    </span>
-                  </div>
-                  
-                  <div className="live-progress-bar-wrapper">
-                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.8rem", marginBottom: "0.35rem" }}>
-                      <span style={{ color: "var(--teal)", fontWeight: "500" }}>
-                        {getProgressStateLabel(transcriptionStatus.progress_state)}
-                      </span>
-                      <span style={{ fontWeight: "600" }}>
-                        คลิปที่ {transcriptionStatus.current_index}/{transcriptionStatus.total_to_process} ({transcriptionStatus.total_to_process > 0 ? Math.round((transcriptionStatus.current_index / transcriptionStatus.total_to_process) * 100) : 0}%)
-                      </span>
-                    </div>
-                    <div className="cartoon-progress-bar">
-                      <div 
-                        className="cartoon-progress-fill" 
-                        style={{ width: `${transcriptionStatus.total_to_process > 0 ? (transcriptionStatus.current_index / transcriptionStatus.total_to_process) * 100 : 0}%` }}
-                      ></div>
-                    </div>
-                    
-                    {/* Detailed Progress Bar for Current Video */}
-                    {transcriptionStatus.detail_percent !== undefined && (
-                      <div className="live-detail-progress-wrapper" style={{ marginTop: "0.75rem", padding: "0.5rem", background: "var(--bg3)", borderRadius: "8px", border: "1px solid var(--br2)" }}>
-                        <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.75rem", marginBottom: "0.35rem", color: "var(--t2)" }}>
-                          <span style={{ fontWeight: "500" }}>
-                            {transcriptionStatus.progress_state === "downloading" ? "สถานะย่อย: กำลังดาวน์โหลดไฟล์เสียง" 
-                              : transcriptionStatus.progress_state === "uploading_gemini" ? "สถานะย่อย: กำลังส่งข้อมูลขึ้นคลาวด์"
-                              : transcriptionStatus.progress_state === "generating_transcript" ? "สถานะย่อย: AI กำลังฟังและพิมพ์ข้อความ"
-                              : "สถานะย่อย: เสร็จสิ้น"}
-                          </span>
-                          <span style={{ fontWeight: "600", color: "var(--t1)" }}>
-                            {transcriptionStatus.progress_state === "downloading" 
-                              ? `${transcriptionStatus.detail_percent.toFixed(1)}%` 
-                              : transcriptionStatus.progress_state === "uploading_gemini" || transcriptionStatus.progress_state === "generating_transcript" 
-                                ? "กำลังประมวลผล..." 
-                                : "100%"}
-                          </span>
-                        </div>
-                        <div className="live-progress-bg" style={{ height: "6px", background: "var(--bg2)", borderRadius: "4px" }}>
-                          <div 
-                            className="live-progress-fill"
-                            style={{ 
-                              width: transcriptionStatus.progress_state === "downloading" 
-                                      ? `${transcriptionStatus.detail_percent}%` 
-                                      : transcriptionStatus.progress_state === "uploading_gemini" || transcriptionStatus.progress_state === "generating_transcript" 
-                                        ? "100%" 
-                                        : transcriptionStatus.progress_state.includes("fail") ? "100%" : "0%",
-                              background: transcriptionStatus.progress_state === "downloading" 
-                                          ? "var(--teal)" 
-                                          : transcriptionStatus.progress_state.includes("fail")
-                                          ? "var(--error)"
-                                          : "linear-gradient(90deg, #3b82f6, var(--teal))",
-                              opacity: transcriptionStatus.progress_state === "uploading_gemini" || transcriptionStatus.progress_state === "generating_transcript" ? 0.7 : 1,
-                              transition: "width 0.3s ease"
-                            }}
-                          ></div>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                  
-                  <div className="live-stats-row">
-                    <span>สำเร็จรอบนี้: <strong style={{ color: "var(--success)" }}>{transcriptionStatus.success_count}</strong></span>
-                    <span>•</span>
-                    <span>ล้มเหลวรอบนี้: <strong style={{ color: "var(--error)" }}>{transcriptionStatus.fail_count}</strong></span>
-                  </div>
-                </div>
-              ) : (
-                <div className="live-status-body idle">
-                  <p style={{ fontSize: "0.85rem", color: "var(--t2)" }}>
-                    ขณะนี้ไม่มีวิดีโอที่กำลังถอดความอยู่ ระบบพร้อมสำหรับเริ่มถอดความในคิวงานถัดไป
-                  </p>
-                  {transcriptionStatus.success_count > 0 && (
-                    <div style={{ marginTop: "0.5rem", fontSize: "0.8rem", color: "var(--t3)" }}>
-                      ผลลัพธ์รอบล่าสุด: สำเร็จ {transcriptionStatus.success_count} คลิป, ล้มเหลว {transcriptionStatus.fail_count} คลิป
-                    </div>
-                  )}
-                </div>
-              )}
+          <div className="card-box">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <span style={{ fontWeight: 600, fontSize: "0.94rem" }}>ความคืบหน้าคลังสคริปต์</span>
+              <span style={{ fontWeight: 600, fontSize: "0.94rem", color: "var(--accent)" }}>
+                {progressPercent.toFixed(1)}%
+              </span>
             </div>
-          )}
-
-          {/* Dashboard Stats */}
-          <div style={{ marginBottom: "2rem" }}>
-            <button
-              onClick={handleBulkSyncCC}
-              disabled={loading || videos.length === 0}
-              className="cartoon-btn"
+            <div className="progress-track">
+              <div className="progress-fill" style={{ width: `${progressPercent}%` }} />
+            </div>
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                flexWrap: "wrap",
+                gap: "0.5rem",
+                fontSize: "0.82rem",
+                color: "var(--text-muted)",
+              }}
             >
-              <span>⚡</span> ดึง CC ภาษาไทยจาก YouTube ทั้งช่อง (โหมดจรวด!)
-            </button>
-          </div>
-
-          <div className="cartoon-stats-grid">
-            <div className="cartoon-stat-item yellow">
-              <span className="cartoon-stat-label">วิดีโอทั้งหมด</span>
-              <span className="cartoon-stat-value">{videos.length} คลิป</span>
-            </div>
-            <div className="cartoon-stat-item green">
-              <span className="cartoon-stat-label">พร้อมค้นหาแล้ว ✨</span>
-              <span className="cartoon-stat-value">
-                {statsLoading ? "..." : `${stats?.transcribed_count || 0} คลิป`}
-              </span>
-            </div>
-            <div className="cartoon-stat-item pink">
-              <span className="cartoon-stat-label">รอคิวแกะเสียง ⏳</span>
-              <span className="cartoon-stat-value">
-                {statsLoading ? "..." : `${videos.length > 0 && stats ? Math.max(0, videos.length - stats.transcribed_count) : 0} คลิป`}
-              </span>
-            </div>
-          </div>
-
-          {/* Progress Bar */}
-          <div className="cartoon-status-card" style={{ background: "#fff", borderColor: "#000" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", fontWeight: "800", fontSize: "1.1rem" }}>
-              <span>ความคืบหน้าภาพรวม 🚀</span>
               <span>
-                {stats && videos.length > 0 ? `${((stats.transcribed_count / videos.length) * 100).toFixed(1)}%` : "0%"}
+                {transcriptionStatus?.status === "running"
+                  ? `กำลังถอดความคลิปที่ ${transcriptionStatus.current_index}/${transcriptionStatus.total_to_process} (${formatETA(transcriptionStatus.eta_seconds)})`
+                  : "ระบบพร้อมใช้งาน"}
               </span>
+              <div style={{ display: "flex", gap: "0.5rem" }}>
+                <button
+                  type="button"
+                  className="action-btn"
+                  onClick={fetchStats}
+                  disabled={statsLoading}
+                >
+                  {statsLoading ? "กำลังอัปเดต..." : "รีเฟรช"}
+                </button>
+                <button
+                  type="button"
+                  className="action-btn"
+                  onClick={handleBulkSyncCC}
+                  disabled={loading || videos.length === 0}
+                >
+                  ซิงค์ CC จาก YouTube
+                </button>
+              </div>
             </div>
-            <div className="cartoon-progress-bar">
-              <div
-                className="cartoon-progress-fill"
-                style={{
-                  width: stats && videos.length > 0 ? `${(stats.transcribed_count / videos.length) * 100}%` : "0%"
-                }}
-              ></div>
-            </div>
-            <div style={{ display: "flex", justifyContent: "space-between", marginTop: "0.75rem", fontSize: "0.8rem", color: "var(--t3)", flexWrap: "wrap", gap: "0.5rem", alignItems: "center" }}>
-              <span>ระบบถอดความเบื้องหลังกำลังทำงานโดยใช้ Gemini API...</span>
-              <button
-                type="button"
-                className="copy-btn"
-                style={{ color: "var(--acc)", textDecoration: "underline", fontWeight: "600" }}
-                onClick={fetchStats}
-                disabled={statsLoading}
-              >
-                🔄 {statsLoading ? "กำลังอัปเดต..." : "กดรีเฟรชเพื่ออัปเดตความคืบหน้า"}
-              </button>
-            </div>
+
+            {syncProgress && (
+              <div style={{ marginTop: "0.85rem", fontSize: "0.82rem", color: "var(--accent)" }}>
+                กำลังซิงค์ CC: {syncProgress.current}/{syncProgress.total} คลิป...
+              </div>
+            )}
           </div>
 
-          {/* Video List Card */}
-          <div className="dashboard-list-card">
-            <div className="dashboard-list-header">
-              <h3 style={{ fontSize: "1rem", fontWeight: "600", color: "var(--text)" }}>รายการวิดีโอและสถานะสคริปต์</h3>
+          <div className="card-box">
+            <div className="dashboard-toolbar">
+              <h3 style={{ fontSize: "0.96rem", fontWeight: 600 }}>รายการวิดีโอ</h3>
               <input
                 type="text"
-                className="video-search-input"
-                style={{ maxWidth: "250px", margin: 0 }}
+                className="text-input"
+                style={{ maxWidth: "260px" }}
                 placeholder="ค้นหาชื่อวิดีโอ..."
                 value={dashboardSearchText}
                 onChange={(e) => setDashboardSearchText(e.target.value)}
               />
             </div>
 
-            {/* Filter Pills */}
-            <div className="filter-pills-row">
-              <button 
-                type="button" 
+            <div className="filter-pills">
+              <button
+                type="button"
                 className={`filter-pill ${filterType === "all" ? "active" : ""}`}
                 onClick={() => setFilterType("all")}
               >
                 ทั้งหมด ({videos.length})
               </button>
-              <button 
-                type="button" 
+              <button
+                type="button"
                 className={`filter-pill ${filterType === "transcribed" ? "active" : ""}`}
                 onClick={() => setFilterType("transcribed")}
               >
-                ✓ มีสคริปต์แล้ว ({stats?.transcribed_count || 0})
+                มีสคริปต์แล้ว ({transcribedCount})
               </button>
-              <button 
-                type="button" 
+              <button
+                type="button"
                 className={`filter-pill ${filterType === "pending" ? "active" : ""}`}
                 onClick={() => setFilterType("pending")}
               >
-                ⏳ รอคิวแกะเสียง ({stats?.no_subtitle_count || 0})
+                รอถอดความ ({pendingCount})
               </button>
             </div>
 
-            <div style={{ maxHeight: "500px", overflowY: "auto", paddingRight: "0.5rem" }}>
+            <div style={{ maxHeight: "480px", overflowY: "auto" }}>
               {videos
                 .filter((v) => {
-                  const matchesSearch = v.title.toLowerCase().includes(dashboardSearchText.toLowerCase());
+                  const matchesSearch = v.title
+                    .toLowerCase()
+                    .includes(dashboardSearchText.toLowerCase());
                   if (!matchesSearch) return false;
-                  const isTranscribed = stats?.transcribed_ids?.includes(v.id);
-                  if (filterType === "transcribed") return isTranscribed;
-                  if (filterType === "pending") return !isTranscribed;
+                  const isDone = transcribedSet.has(v.id);
+                  if (filterType === "transcribed") return isDone;
+                  if (filterType === "pending") return !isDone;
                   return true;
                 })
+                .slice(0, 100)
                 .map((video) => {
-                  const isTranscribed = stats?.transcribed_ids?.includes(video.id);
-                  const isProcessing = transcriptionStatus?.status === "running" && transcriptionStatus?.current_video_id === video.id;
+                  const isDone = transcribedSet.has(video.id);
+                  const isRunning =
+                    transcriptionStatus?.status === "running" &&
+                    transcriptionStatus?.current_video_id === video.id;
                   return (
-                    <div key={video.id} className={`video-list-row ${isProcessing ? "processing-active" : ""}`}>
-                      <img src={video.thumbnail} alt={video.title} className="video-list-img" />
+                    <div key={video.id} className="video-list-row">
+                      <img
+                        src={video.thumbnail}
+                        alt={video.title}
+                        className="video-list-img"
+                        loading="lazy"
+                      />
                       <div className="video-list-content">
                         <div className="video-list-title" title={video.title}>
                           {video.title}
                         </div>
                         <div className="video-list-meta">
                           <span>{video.published_at}</span>
-                          <span>•</span>
-                          <span>ID: {video.id}</span>
-                          <span>•</span>
-                          {isProcessing ? (
-                            <span className="status-badge-inline processing">
-                              ⚡ กำลังประมวลผล...
-                            </span>
+                          <span>·</span>
+                          {isRunning ? (
+                            <span className="pill-status running">กำลังถอดความ</span>
+                          ) : isDone ? (
+                            <span className="pill-status done">พร้อมค้นหา</span>
                           ) : (
-                            <span className={`status-badge-inline ${isTranscribed ? "done" : "pending"}`}>
-                              {isTranscribed ? "✓ มีสคริปต์แล้ว" : "⏳ รอคิวแกะเสียง"}
-                            </span>
+                            <span className="pill-status pending">รอถอดความ</span>
                           )}
                         </div>
                       </div>
-                      <div>
-                        {isTranscribed ? (
-                          <button
-                            type="button"
-                            className="result-card-btn"
-                            onClick={() => fetchFullTranscript(video.id)}
-                          >
-                            📖 ดูสคริปต์
-                          </button>
-                        ) : isProcessing ? (
-                          <div className="processing-loader-inline" title="ระบบกำลังทำการถอดสคริปต์คลิปนี้">
-                            ⚙️
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            className="result-card-btn"
-                            disabled
-                            style={{ cursor: "not-allowed", opacity: 0.5 }}
-                          >
-                            ⏳ รอแกะเสียง
-                          </button>
-                        )}
-                      </div>
+                      {isDone && (
+                        <button
+                          type="button"
+                          className="action-btn"
+                          onClick={() => fetchFullTranscript(video.id)}
+                        >
+                          อ่านสคริปต์
+                        </button>
+                      )}
                     </div>
                   );
                 })}
@@ -1387,58 +1362,199 @@ export function App() {
         </div>
       )}
 
-      {/* Transcript Modal Overlay */}
+      {/* Full Transcript & Book-Drafting Modal */}
       {activeTranscriptVideoId && (
         <div className="modal-overlay" onClick={() => setActiveTranscriptVideoId(null)}>
           <div className="modal-content" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h3 style={{ fontSize: "1.1rem", fontWeight: "600" }}>สคริปต์วิดีโอฉบับเต็ม</h3>
+              <h3 style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", paddingRight: "0.75rem" }}>
+                {activeTranscriptTitle || "สคริปต์วิดีโอฉบับเต็ม"}
+              </h3>
               <button
-                className="btn btn-secondary"
-                style={{ padding: "0.25rem 0.5rem", fontSize: "0.8rem" }}
+                type="button"
+                className="btn btn-ghost"
                 onClick={() => setActiveTranscriptVideoId(null)}
               >
-                ปิด
+                ปิด ✕
               </button>
             </div>
-            
-            <div className="modal-body">
-              {transcriptLoading ? (
-                <div style={{ textAlign: "center", padding: "2rem", color: "var(--text-muted)" }}>
-                  กำลังดึงข้อมูลสคริปต์เต็ม...
+
+            <div className="modal-toolbar">
+              <div className="mode-toggle" role="tablist">
+                <button
+                  type="button"
+                  className={`mode-btn ${modalView === "transcript" ? "active" : ""}`}
+                  onClick={() => setModalView("transcript")}
+                >
+                  สคริปต์ตามเวลา
+                </button>
+                <button
+                  type="button"
+                  className={`mode-btn ${modalView === "book" ? "active" : ""}`}
+                  onClick={() => {
+                    setModalView("book");
+                    if (!bookDraft && !bookDraftLoading) handleGenerateBookDraft("book");
+                  }}
+                >
+                  เรียบเรียงทำหนังสือ (AI)
+                </button>
+              </div>
+
+              {modalView === "transcript" && fullTranscript.length > 0 && (
+                <div style={{ display: "flex", gap: "0.4rem" }}>
+                  <button
+                    type="button"
+                    className="action-btn"
+                    onClick={() => {
+                      navigator.clipboard.writeText(exportRawTranscriptText());
+                      addToast("คัดลอกสคริปต์ทั้งหมดแล้ว");
+                    }}
+                  >
+                    คัดลอกทั้งหมด
+                  </button>
+                  <button
+                    type="button"
+                    className="action-btn"
+                    onClick={() =>
+                      downloadTextFile(`${activeTranscriptVideoId}_transcript.txt`, exportRawTranscriptText())
+                    }
+                  >
+                    ดาวน์โหลด .txt
+                  </button>
                 </div>
-              ) : (
-                fullTranscript.map((line, idx) => {
-                  const isHighlighted = highlightedStart !== null && Math.abs(line.start - highlightedStart) < 0.5;
-                  return (
-                    <div 
-                      key={idx} 
-                      ref={(el) => {
-                        if (el && isHighlighted) {
-                          el.scrollIntoView({ behavior: "smooth", block: "center" });
-                        }
-                      }}
-                      className={`transcript-line ${isHighlighted ? "highlighted-line" : ""}`}
-                    >
-                      <a
-                        href={`https://youtu.be/${activeTranscriptVideoId}?t=${Math.floor(line.start)}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="transcript-time"
+              )}
+            </div>
+
+            <div className="modal-body">
+              {modalView === "transcript" ? (
+                transcriptLoading ? (
+                  <div style={{ textAlign: "center", padding: "2.5rem", color: "var(--text-muted)" }}>
+                    กำลังโหลดสคริปต์...
+                  </div>
+                ) : (
+                  fullTranscript.map((line, idx) => {
+                    const isHighlighted =
+                      highlightedStart !== null && Math.abs(line.start - highlightedStart) < 0.5;
+                    return (
+                      <div
+                        key={idx}
+                        ref={(el) => {
+                          if (el && isHighlighted) {
+                            el.scrollIntoView({ behavior: "smooth", block: "center" });
+                          }
+                        }}
+                        className={`transcript-line ${isHighlighted ? "highlighted-line" : ""}`}
                       >
-                        [{line.timestamp}]
-                      </a>
-                      <p className="transcript-text">
-                        {line.speaker && (
-                          <strong style={{ color: "var(--teal)", marginRight: "0.5rem" }}>
-                            [🗣️ {line.speaker}]:
-                          </strong>
-                        )}
-                        {line.text}
-                      </p>
+                        <a
+                          href={`https://youtu.be/${activeTranscriptVideoId}?t=${Math.floor(line.start)}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="transcript-time"
+                        >
+                          {line.timestamp}
+                        </a>
+                        <p className="transcript-text">
+                          {line.speaker && (
+                            <strong style={{ color: "var(--accent)", marginRight: "0.4rem" }}>
+                              [{line.speaker}]
+                            </strong>
+                          )}
+                          {line.text}
+                        </p>
+                      </div>
+                    );
+                  })
+                )
+              ) : (
+                <div>
+                  <div className="book-draft-actions">
+                    <button
+                      type="button"
+                      className="action-btn"
+                      onClick={() => handleGenerateBookDraft("book", true)}
+                      disabled={bookDraftLoading}
+                    >
+                      เรียบเรียงใหม่ (บทหนังสือ)
+                    </button>
+                    <button
+                      type="button"
+                      className="action-btn"
+                      onClick={() => handleGenerateBookDraft("clean_transcript", true)}
+                      disabled={bookDraftLoading}
+                    >
+                      เกลาถอดเทปใหม่
+                    </button>
+                    {bookDraft && !bookDraftLoading && (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          style={{ padding: "0.35rem 0.85rem", fontSize: "0.8rem" }}
+                          onClick={handleSaveBookDraft}
+                          disabled={bookDraftSaving}
+                        >
+                          {bookDraftSaving ? "กำลังบันทึก..." : "บันทึกการตรวจคำ ✓"}
+                        </button>
+                        <button
+                          type="button"
+                          className="action-btn"
+                          onClick={() => {
+                            navigator.clipboard.writeText(bookDraft);
+                            addToast("คัดลอกต้นฉบับแล้ว");
+                          }}
+                        >
+                          คัดลอก
+                        </button>
+                        <button
+                          type="button"
+                          className="action-btn"
+                          onClick={() =>
+                            downloadTextFile(`${activeTranscriptVideoId}_book.md`, bookDraft, "text/markdown;charset=utf-8")
+                          }
+                        >
+                          .md
+                        </button>
+                        <button
+                          type="button"
+                          className="action-btn"
+                          onClick={() => exportBookWordDoc(bookDraft)}
+                        >
+                          Word (.doc)
+                        </button>
+                      </>
+                    )}
+                  </div>
+
+                  {bookDraftStatus && !bookDraftLoading && (
+                    <div className="draft-status-row">
+                      <span className={`pill-status ${bookDraftStatus === "reviewed" ? "done" : "running"}`}>
+                        {bookDraftStatus === "reviewed"
+                          ? "ตรวจคำแล้ว ✓"
+                          : "AI เรียบเรียงไว้แล้ว · สามารถแก้ไขตรวจคำด้านล่างได้เลย"}
+                      </span>
                     </div>
-                  );
-                })
+                  )}
+
+                  {bookDraftLoading ? (
+                    <div style={{ textAlign: "center", padding: "3rem 1rem", color: "var(--text-muted)" }}>
+                      <div className="chat-status-indicator">
+                        <span className="chat-spinner" />
+                        <span>กำลังโหลด/เรียบเรียงต้นฉบับหนังสือ...</span>
+                      </div>
+                    </div>
+                  ) : bookDraft ? (
+                    <textarea
+                      className="book-draft-editor"
+                      value={bookDraft}
+                      onChange={(e) => setBookDraft(e.target.value)}
+                      spellCheck={false}
+                    />
+                  ) : (
+                    <div style={{ textAlign: "center", padding: "2.5rem", color: "var(--text-muted)" }}>
+                      กดปุ่มด้านบนเพื่อเริ่มเรียบเรียงสคริปต์เป็นต้นฉบับหนังสือ
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           </div>

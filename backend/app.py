@@ -219,71 +219,327 @@ def load_all_transcripts():
 @app.route("/api/search", methods=["POST"])
 @limiter.limit("30 per minute")
 def search():
+    from backend.utils.search import (
+        normalize_text,
+        get_local_synonyms,
+        has_arabic,
+        expand_query_ai,
+        analyze_vague_query_ai,
+        rerank_candidates_ai,
+    )
+    from backend.utils.search_db import search_sqlite_fts, search_vector
+
     data = request.get_json() or {}
     video_ids = data.get("video_ids", [])
     query = sanitize_input(data.get("query", ""))
-    
+    mode = sanitize_input(data.get("mode", "exact")).lower()  # "exact", "smart", or "ai"
+    channel_name = sanitize_input(data.get("channel_name", "")) or "@AssabiqoonPublisher"
+
     if not query:
         raise ValueError("query parameter is required")
 
-    gemini_key = Config.GEMINI_API_KEY
-    expanded_queries = expand_query(query, api_key=gemini_key)
-    logger.info(f"Search request: '{query}'. Expanded queries: {expanded_queries}")
+    raw_lower = query.lower().strip()
+    norm_query = normalize_text(query)
+    vid_filter = video_ids if video_ids else None
 
-    # Run FTS Search
-    from backend.utils.search_db import search_sqlite_fts, search_vector
-    fts_results = search_sqlite_fts(expanded_queries, limit=50, video_ids=video_ids if video_ids else None)
+    # Load video metadata map for title-aware boosting and speaker filtering
+    video_meta_map = {}
+    try:
+        ch_videos = youtube_client.fetch_channel_videos(channel_name, limit=5000)
+        if isinstance(ch_videos, list):
+            for v in ch_videos:
+                video_meta_map[v.get("id")] = v
+    except Exception:
+        pass
 
-    # Try semantic search if Voyage API key is present
+    # ── AI VAGUE-MEMORY SEARCH MODE ──
+    if mode == "ai":
+        gemini_key = Config.GEMINI_API_KEY
+        analysis = analyze_vague_query_ai(query, gemini_key)
+        speaker_kws = analysis.get("speaker_keywords", [])
+        resolved_terms = analysis.get("resolved_terms", [])
+        search_phrases = analysis.get("search_phrases", []) or [query]
+        ai_hint = analysis.get("ai_hint", "")
+
+        # Narrow down to matching speaker's videos first if a speaker was mentioned
+        speaker_vid_ids = None
+        if speaker_kws and video_meta_map:
+            norm_speakers = [normalize_text(s) for s in speaker_kws if normalize_text(s)]
+            matched_vids = [
+                vid for vid, meta in video_meta_map.items()
+                if any(ns in normalize_text(meta.get("title", "")) for ns in norm_speakers)
+            ]
+            if vid_filter:
+                vid_set = set(vid_filter)
+                matched_vids = [v for v in matched_vids if v in vid_set]
+            if matched_vids:
+                speaker_vid_ids = matched_vids[:850]
+
+        # Clean out overly generic phrases that cause noisy prefix matches
+        noisy_tokens = {"ผู้", "คน", "ที่", "การ", "ความ", "เรื่อง", "อิสลาม", "ศาสนา", "อาจารย์"}
+        clean_phrases = []
+        for p in search_phrases:
+            parts = [w for w in p.split() if w not in noisy_tokens and len(w) > 1]
+            if parts:
+                cleaned_p = " ".join(parts)
+                if cleaned_p not in clean_phrases:
+                    clean_phrases.append(cleaned_p)
+        if not clean_phrases:
+            clean_phrases = search_phrases[:5]
+
+        logger.info(
+            f"AI Search: '{query}' | speakers={speaker_kws} ({len(speaker_vid_ids) if speaker_vid_ids else 'all'} vids) | phrases={clean_phrases}"
+        )
+
+        # 1. Search with AI-resolved phrases (speaker-scoped first for high precision)
+        ai_fts = search_sqlite_fts(clean_phrases[:8], limit=30, video_ids=speaker_vid_ids or vid_filter, exact_only=False)
+
+        # If speaker-scoped FTS found too few, also search across all videos
+        if speaker_vid_ids and len(ai_fts) < 5:
+            broad_fts = search_sqlite_fts(clean_phrases[:6], limit=20, video_ids=vid_filter, exact_only=False)
+            seen_v = {r["video_id"] for r in ai_fts}
+            for item in broad_fts:
+                if item["video_id"] not in seen_v:
+                    ai_fts.append(item)
+
+        # 2. Vector semantic search (always run in AI mode when FTS has < 8 hits to catch phonetic CC typos!)
+        ai_vec = []
+        db_url = os.environ.get("TURSO_DATABASE_URL")
+        voyage_key = os.environ.get("VOYAGE_API_KEY")
+        if voyage_key and db_url and "turso.io" in db_url and len(ai_fts) < 8:
+            try:
+                from backend.utils.youtube import generate_embeddings_voyage
+                semantic_query = f"{query} {' '.join(resolved_terms[:3])}".strip()
+                query_embs = generate_embeddings_voyage([semantic_query], voyage_key)
+                if query_embs:
+                    ai_vec = search_vector(query_embs[0], limit=12, video_ids=speaker_vid_ids or vid_filter)
+                    if speaker_vid_ids and len(ai_vec) < 3:
+                        ai_vec.extend(search_vector(query_embs[0], limit=8, video_ids=vid_filter))
+            except Exception as ve:
+                logger.error(f"AI mode vector search failed: {ve}")
+
+        # Merge candidates
+        cand_map = {}
+        speaker_vid_set = set(speaker_vid_ids) if speaker_vid_ids else set()
+        for source_list, kind in [(ai_fts, "fts"), (ai_vec, "semantic")]:
+            for item in source_list:
+                vid = item["video_id"]
+                if vid not in cand_map:
+                    meta = video_meta_map.get(vid, {})
+                    cand_map[vid] = {
+                        "video_id": vid,
+                        "title": meta.get("title") or None,
+                        "thumbnail": meta.get("thumbnail") or f"https://img.youtube.com/vi/{vid}/mqdefault.jpg",
+                        "speaker_matched": vid in speaker_vid_set,
+                        "matches": [],
+                    }
+                existing_st = {round(m["start"], 1) for m in cand_map[vid]["matches"]}
+                for m in item["matches"]:
+                    rs = round(m["start"], 1)
+                    if rs not in existing_st:
+                        existing_st.add(rs)
+                        cand_map[vid]["matches"].append({
+                            **m,
+                            "match_type": "semantic" if kind == "semantic" else "fuzzy",
+                            "score": round(float(m.get("score", 85.0)), 1),
+                        })
+
+        candidates = list(cand_map.values())
+        # Sort preliminarily by speaker match + number of hits before AI reranking
+        candidates.sort(
+            key=lambda c: (1 if c["speaker_matched"] else 0, len(c["matches"])),
+            reverse=True,
+        )
+
+        # 3. AI Reranking & Verification
+        rerank_map = rerank_candidates_ai(query, candidates[:18], gemini_key)
+
+        final_results = []
+        for c in candidates:
+            vid = c["video_id"]
+            rr = rerank_map.get(vid)
+            if rerank_map and not rr:
+                # AI explicitly filtered out irrelevant noise
+                continue
+            score = rr["relevance"] if rr else (88.0 if c["speaker_matched"] else 75.0)
+            c["matches"].sort(key=lambda m: m["start"])
+            final_results.append({
+                "video_id": vid,
+                "title": c["title"],
+                "thumbnail": c["thumbnail"],
+                "title_matched": c["speaker_matched"],
+                "ai_reason": rr["reason"] if rr else None,
+                "match_count": len(c["matches"]),
+                "max_score": round(score, 1),
+                "best_score": round(score, 1),
+                "matches": c["matches"][:8],
+            })
+
+        final_results.sort(key=lambda x: x["max_score"], reverse=True)
+        logger.info(f"AI Search complete: '{query}' — {len(final_results)} verified videos returned.")
+        return jsonify({
+            "query": query,
+            "mode": "ai",
+            "ai_hint": ai_hint,
+            "expanded_queries": list(dict.fromkeys(resolved_terms + search_phrases))[:10],
+            "results": final_results[:25],
+        }), 200
+
+    # Cross-script Thai <-> Arabic exact equivalents (without noisy English auto-CC)
+    cross_script_terms = get_local_synonyms(query, include_english=False)
+    # If the user typed Arabic script not in our local dictionary, ask Gemini for exact Thai transliterations
+    if has_arabic(query) and len(cross_script_terms) <= 2 and Config.GEMINI_API_KEY:
+        ai_cross = expand_query_ai(query, Config.GEMINI_API_KEY)
+        seen_n = {normalize_text(t) for t in cross_script_terms if normalize_text(t)}
+        for t in ai_cross:
+            tn = normalize_text(t)
+            if tn and tn not in seen_n:
+                seen_n.add(tn)
+                cross_script_terms.append(t)
+
+    exact_norms = {normalize_text(t) for t in cross_script_terms if normalize_text(t)}
+
+    # Step 1: Always search the user's exact query (+ cross-script Thai/Arabic equivalents) FIRST
+    primary_results = search_sqlite_fts(cross_script_terms, limit=60, video_ids=vid_filter, exact_only=True)
+    if not primary_results:
+        primary_results = search_sqlite_fts(cross_script_terms, limit=60, video_ids=vid_filter, exact_only=False)
+
+    # Step 2: In "smart" mode, also expand broader spelling/English synonyms as secondary matches
+    expanded_queries = list(cross_script_terms)
+    synonym_results = []
+    if mode == "smart":
+        gemini_key = Config.GEMINI_API_KEY
+        expanded_queries = expand_query(query, api_key=gemini_key)
+        extra_terms = [t for t in expanded_queries if normalize_text(t) not in exact_norms][:6]
+        if extra_terms and len(primary_results) < 25:
+            synonym_results = search_sqlite_fts(extra_terms, limit=30, video_ids=vid_filter, exact_only=False)
+
+    logger.info(f"Search [{mode}]: '{query}' -> primary={len(primary_results)}, synonyms={len(synonym_results)}")
+
+    # Step 3: Try semantic search ONLY in smart mode when FTS returned 0 results
     vector_results = []
     db_url = os.environ.get("TURSO_DATABASE_URL")
     voyage_key = os.environ.get("VOYAGE_API_KEY")
-    if voyage_key and db_url and "turso.io" in db_url:
+    if mode == "smart" and voyage_key and db_url and "turso.io" in db_url and not primary_results and not synonym_results:
         try:
             from backend.utils.youtube import generate_embeddings_voyage
             query_embs = generate_embeddings_voyage([query], voyage_key)
             if query_embs:
-                vector_results = search_vector(query_embs[0], limit=50, video_ids=video_ids if video_ids else None)
+                vector_results = search_vector(query_embs[0], limit=15, video_ids=vid_filter)
         except Exception as ve:
             logger.error(f"Vector search failed: {ve}")
 
-    # Merge results (Hybrid Search)
+    # Step 4: Deterministic precision scoring (exact > normalized > synonym > semantic, plus title & frequency boost)
     merged = {}
-    
-    def add_to_merged(source_results, search_type):
+
+    def classify_and_add(source_results, source_kind):
         for item in source_results:
             vid = item["video_id"]
             if vid not in merged:
                 merged[vid] = {
                     "video_id": vid,
-                    "max_score": item["max_score"],
-                    "matches": []
+                    "matches": [],
+                    "exact_hits": 0,
+                    "norm_hits": 0,
+                    "best_match_score": 0.0,
                 }
-            else:
-                merged[vid]["max_score"] = max(merged[vid]["max_score"], item["max_score"])
-                
+
             existing_starts = {round(m["start"], 1) for m in merged[vid]["matches"]}
             for match in item["matches"]:
                 rounded_start = round(match["start"], 1)
-                if rounded_start not in existing_starts:
-                    existing_starts.add(rounded_start)
-                    if "match_type" not in match:
-                        match["match_type"] = search_type
-                    merged[vid]["matches"].append(match)
+                if rounded_start in existing_starts:
+                    continue
 
-    add_to_merged(fts_results, "fts")
-    add_to_merged(vector_results, "semantic")
-    
-    results = list(merged.values())
-    results.sort(key=lambda x: x["max_score"], reverse=True)
+                seg_text = match.get("text", "")
+                seg_lower = seg_text.lower()
+                seg_norm = normalize_text(seg_text)
 
+                if raw_lower in seg_lower:
+                    m_type = "exact"
+                    m_score = 100.0
+                    merged[vid]["exact_hits"] += 1
+                elif norm_query and norm_query in seg_norm:
+                    m_type = "partial"
+                    m_score = 94.0
+                    merged[vid]["norm_hits"] += 1
+                elif any(en in seg_norm for en in exact_norms):
+                    m_type = "partial"
+                    m_score = 90.0
+                    merged[vid]["norm_hits"] += 1
+                elif mode == "exact":
+                    # In strict exact mode, drop segments that don't actually contain the query or its Thai/Arabic equivalent
+                    continue
+                elif source_kind == "semantic":
+                    m_type = "semantic"
+                    m_score = min(80.0, float(match.get("score", 70.0)))
+                else:
+                    m_type = "fuzzy"
+                    m_score = 78.0
+
+                existing_starts.add(rounded_start)
+                merged[vid]["matches"].append({
+                    **match,
+                    "match_type": m_type,
+                    "score": round(m_score, 1),
+                })
+                if m_score > merged[vid]["best_match_score"]:
+                    merged[vid]["best_match_score"] = m_score
+
+    classify_and_add(primary_results, "primary")
+    classify_and_add(synonym_results, "synonym")
+    classify_and_add(vector_results, "semantic")
+
+    # Build final ranked list with Title Match Boost & Topic Density Boost
+    results = []
+    for vid, entry in merged.items():
+        if not entry["matches"]:
+            continue
+
+        # Sort matches inside each video: exact first, then chronological
+        entry["matches"].sort(key=lambda m: (-m["score"], m["start"]))
+
+        meta = video_meta_map.get(vid, {})
+        title = meta.get("title", "")
+        title_norm = normalize_text(title) if title else ""
+        title_matched = bool(
+            title and (
+                raw_lower in title.lower()
+                or (norm_query and norm_query in title_norm)
+                or any(en in title_norm for en in exact_norms)
+            )
+        )
+
+        # Final video relevance score:
+        # 1. Best match tier (100 exact, 92 normalized, 78 synonym/fuzzy)
+        # 2. Title relevance bonus (+18 if title directly mentions the topic)
+        # 3. Topic density bonus (+min(12, count * 2) for videos discussing the topic repeatedly)
+        rank_score = (
+            entry["best_match_score"]
+            + (18.0 if title_matched else 0.0)
+            + min(12.0, len(entry["matches"]) * 2.0)
+        )
+
+        results.append({
+            "video_id": vid,
+            "title": title or None,
+            "thumbnail": meta.get("thumbnail") or f"https://img.youtube.com/vi/{vid}/mqdefault.jpg",
+            "title_matched": title_matched,
+            "match_count": len(entry["matches"]),
+            "max_score": round(min(100.0, entry["best_match_score"]), 1),
+            "best_score": round(min(100.0, entry["best_match_score"]), 1),
+            "_rank_score": rank_score,
+            "matches": entry["matches"][:10],
+        })
+
+    results.sort(key=lambda x: x["_rank_score"], reverse=True)
+    results = results[:40]
     for r in results:
-        r["thumbnail"] = f"https://img.youtube.com/vi/{r['video_id']}/mqdefault.jpg"
-        r["best_score"] = r["max_score"]
+        r.pop("_rank_score", None)
 
-    logger.info(f"Search complete: '{query}' — {len(results)} videos returned.")
+    logger.info(f"Search complete [{mode}]: '{query}' — {len(results)} targeted videos returned.")
     return jsonify({
         "query": query,
+        "mode": mode,
         "expanded_queries": expanded_queries,
         "results": results
     }), 200
@@ -302,10 +558,20 @@ def summarize_video():
         raise ValueError("video_id parameter is required")
         
     try:
-        # Fetch transcript
-        transcript = youtube_client.fetch_video_transcript(video_id)
+        # Check cache & DB first before attempting live YouTube fetch
+        transcript = None
+        cached_transcripts = load_all_transcripts()
+        if video_id in cached_transcripts:
+            transcript = cached_transcripts[video_id]
         if not transcript:
-            return jsonify({"error": "No transcript available for this video."}), 404
+            transcript = youtube_client.db_manager.get_document("transcripts", video_id)
+        if not transcript:
+            from backend.utils.search_db import fetch_full_transcript
+            transcript = fetch_full_transcript(video_id)
+        if not transcript:
+            transcript = youtube_client.fetch_video_transcript(video_id)
+        if not transcript:
+            return jsonify({"error": "ไม่พบสคริปต์สำหรับวิดีโอนี้"}), 404
             
         full_text = " ".join([line.get("text", "") for line in transcript])
         
@@ -316,7 +582,7 @@ def summarize_video():
         prompt = [
             {
                 "role": "system", 
-                "content": "คุณคือผู้เชี่ยวชาญด้านอิสลามศึกษาและ AI อัจฉริยะ ทำหน้าที่สรุปเนื้อหาจากซับไตเติ้ลวิดีโอการบรรยายศาสนาเป็นภาษาไทยแบบกระชับ 3 หัวข้อหลัก (Bullet points) เท่านั้น แต่ละหัวข้อย่อยควรครอบคลุมใจความสำคัญ ลึกซึ้ง และตรงตามหลักการศาสนา ใช้ภาษาที่เข้าใจง่ายและสละสลวย และจัดรูปแบบแบบมีหัวข้อย่อยด้วยไอคอนสวยงาม"
+                "content": "คุณคือผู้เชี่ยวชาญด้านอิสลามศึกษาและ AI อัจฉริยะ ทำหน้าที่สรุปเนื้อหาจากซับไตเติ้ลวิดีโอการบรรยายศาสนาเป็นภาษาไทยแบบกระชับ 3 หัวข้อหลัก (Bullet points) เท่านั้น แต่ละหัวข้อย่อยควรครอบคลุมใจความสำคัญ ลึกซึ้ง และตรงตามหลักการศาสนา ใช้ภาษาที่เข้าใจง่ายและสละสลวย"
             },
             {
                 "role": "user", 
@@ -325,7 +591,7 @@ def summarize_video():
         ]
         
         from backend.utils.llm import generate_completion
-        summary = generate_completion(prompt, model="google/gemini-2.0-flash-exp:free", temperature=0.3)
+        summary = generate_completion(prompt, temperature=0.3)
         return jsonify({
             "video_id": video_id,
             "summary": summary
@@ -333,6 +599,126 @@ def summarize_video():
     except Exception as e:
         logger.error(f"Error summarizing video {video_id}: {str(e)}")
         return jsonify({"error": "การสรุปวิดีโอล้มเหลว กรุณาลองใหม่อีกครั้ง"}), 500
+
+
+@app.route("/api/format-book-draft", methods=["POST"])
+@limiter.limit("20 per minute")
+def format_book_draft():
+    """
+    Return a pre-polished book draft from Turso DB if available,
+    or generate one with AI and save it to Turso DB for future instant proofreading.
+    """
+    from backend.utils.search_db import get_book_draft, save_book_draft, fetch_full_transcript
+
+    data = request.get_json() or {}
+    video_id = sanitize_input(data.get("video_id", ""))
+    video_title = sanitize_input(data.get("title", ""))
+    style = sanitize_input(data.get("style", "book")).lower()  # "book" or "clean_transcript"
+    force = bool(data.get("force", False))
+
+    if not video_id:
+        raise ValueError("video_id parameter is required")
+
+    try:
+        # 1. Return already-polished draft instantly if present and not forcing regeneration
+        if not force:
+            existing = get_book_draft(video_id)
+            if existing and existing.get("draft_text") and (existing.get("style") == style or existing.get("status") == "reviewed"):
+                return jsonify({
+                    "video_id": video_id,
+                    "style": existing.get("style", style),
+                    "status": existing.get("status", "draft"),
+                    "cached": True,
+                    "truncated": False,
+                    "draft": existing["draft_text"],
+                }), 200
+
+        transcript = None
+        cached_transcripts = load_all_transcripts()
+        if video_id in cached_transcripts:
+            transcript = cached_transcripts[video_id]
+        if not transcript:
+            transcript = youtube_client.db_manager.get_document("transcripts", video_id)
+        if not transcript:
+            transcript = fetch_full_transcript(video_id)
+        if not transcript:
+            return jsonify({"error": "ไม่พบสคริปต์สำหรับวิดีโอนี้ในฐานข้อมูล"}), 404
+
+        full_text = " ".join([(line.get("text") or "").strip() for line in transcript if (line.get("text") or "").strip()])
+        truncated = False
+        if len(full_text) > 45000:
+            full_text = full_text[:45000]
+            truncated = True
+
+        if style == "clean_transcript":
+            sys_prompt = (
+                "คุณคือบรรณาธิการถอดเทปมืออาชีพด้านอิสลามศึกษา "
+                "หน้าที่ของคุณคือเกลาซับไตเติ้ลภาษาพูดให้เป็นข้อความถอดเทปที่อ่านง่าย "
+                "แก้คำสะกดเพี้ยนจากระบบถอดเสียงอัตโนมัติ (โดยเฉพาะคำศัพท์อิสลาม/อาหรับ เช่น อัลลอฮ์, เราะซูล, ซุนนะฮ์, หะดีษ, เตาฮีด, อะกีดะฮ์, บิดอะฮ์) "
+                "ตัดคำฟุ่มเฟือยที่ไม่จำเป็น (เช่น เออ, อ่ะ, นะครับซ้ำๆ) จัดแบ่งย่อหน้าให้ชัดเจน "
+                "โดยคงเนื้อหาและน้ำเสียงการบรรยายเดิมของอาจารย์ไว้ครบถ้วน ห้ามแต่งเติมเนื้อหาใหม่"
+            )
+        else:
+            sys_prompt = (
+                "คุณคือบรรณาธิการหนังสือด้านอิสลามศึกษามืออาชีพ "
+                "หน้าที่ของคุณคือเรียบเรียงข้อความถอดเสียงบรรยาย (CC) ให้เป็นต้นฉบับหนังสือภาษาไทยที่สละสลวย เป็นระบบ และพร้อมนำไปจัดเล่มต่อ\n"
+                "แนวทางการเรียบเรียง:\n"
+                "1. ตั้งชื่อบท (# ชื่อบท) และแบ่งหัวข้อย่อย (## หัวข้อย่อย) ตามลำดับประเด็นที่บรรยายอย่างเป็นธรรมชาติ\n"
+                "2. แปลงภาษาพูดเป็นภาษาเขียนที่สุภาพ อ่านลื่นไหล ตัดคำสร้อย/คำซ้ำ แต่คงความหมายและหลักฐานทางศาสนาครบถ้วน 100%\n"
+                "3. แก้ไขคำศัพท์อิสลาม/ภาษาอาหรับที่ระบบ CC อาจถอดเสียงเพี้ยนให้สะกดถูกต้องตามหลักวิชาการ (เช่น อัลลอฮ์, ซุนนะฮ์, หะดีษ, เตาฮีด, บิดอะฮ์)\n"
+                "4. หากมีการยกอายะฮ์อัลกุรอาน หะดีษ หรือคำกล่าวของอุลามาอ์ ให้จัดวางให้อ่านเด่นชัด (ใช้ > หรือย่อหน้าแยก)\n"
+                "5. ปิดท้ายด้วยหัวข้อ '## สรุปประเด็นสำคัญ' สั้นๆ 3-5 ข้อ\n"
+                "ห้ามแต่งเติมหลักการศาสนาที่ไม่มีในเนื้อหาบรรยายเด็ดขาด"
+            )
+
+        user_prompt = (
+            f"ชื่อคลิป: {video_title or video_id}\n\n"
+            f"ข้อความถอดเสียงต้นฉบับ:\n{full_text}"
+        )
+
+        from backend.utils.llm import generate_completion
+        draft = generate_completion(
+            [{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_prompt}],
+            temperature=0.25,
+        )
+
+        # Save to Turso DB so next open is instant
+        save_book_draft(video_id, video_title or video_id, draft, style=style, status="draft")
+
+        return jsonify({
+            "video_id": video_id,
+            "style": style,
+            "status": "draft",
+            "cached": False,
+            "truncated": truncated,
+            "draft": draft,
+        }), 200
+    except Exception as e:
+        logger.error(f"Error formatting book draft for {video_id}: {str(e)}")
+        return jsonify({"error": "การเรียบเรียงต้นฉบับล้มเหลว กรุณาลองใหม่อีกครั้ง"}), 500
+
+
+@app.route("/api/save-book-draft", methods=["POST"])
+@limiter.limit("30 per minute")
+def save_edited_book_draft():
+    """Save user's proofread/edited book draft back to Turso DB."""
+    from backend.utils.search_db import save_book_draft
+
+    data = request.get_json() or {}
+    video_id = sanitize_input(data.get("video_id", ""))
+    title = sanitize_input(data.get("title", ""))
+    draft_text = (data.get("draft") or "").strip()
+    style = sanitize_input(data.get("style", "book")).lower()
+    status = sanitize_input(data.get("status", "reviewed")).lower()
+
+    if not video_id or not draft_text:
+        return jsonify({"error": "กรุณาระบุ video_id และข้อความต้นฉบับ"}), 400
+
+    ok = save_book_draft(video_id, title or video_id, draft_text, style=style, status=status)
+    if not ok:
+        return jsonify({"error": "ไม่สามารถบันทึกต้นฉบับลงฐานข้อมูลได้"}), 500
+
+    return jsonify({"video_id": video_id, "status": status, "saved": True}), 200
 
 
 @app.route("/api/bulk-index", methods=["POST"])
@@ -528,7 +914,7 @@ def chat():
                 yield f"data: {json.dumps({'type': 'status', 'message': 'กำลังวิเคราะห์คำถาม...'}, ensure_ascii=False)}\n\n"
                 
                 extraction_prompt = [
-                    {"role": "system", "content": "You are a search query extractor. Extract 2 to 4 most important distinct keywords or short phrases from the user's question. Do not include question words (e.g. คือ, อะไร, ทำไม). Return ONLY the keywords separated by spaces. Example input: 'ตรรกศาสตร์ที่ใช้ได้และใช้ไม่ได้' -> Example output: 'ตรรกศาสตร์ ใช้ได้ ใช้ไม่ได้'"},
+                    {"role": "system", "content": "You are a search query extractor for Thai Islamic lecture transcripts. Extract 1 to 2 most specific topical keywords from the user's question. Exclude generic words (e.g. คือ, อะไร, ทำไม, ใน, อิสลาม, ศาสนา, มุสลิม, ความสำคัญ, วิธี, อย่างไร). Return ONLY the 1-2 keywords separated by spaces. Example: 'ความสำคัญของการละหมาดในอิสลามคืออะไร?' -> 'ละหมาด'"},
                     {"role": "user", "content": last_message}
                 ]
                 
@@ -552,22 +938,22 @@ def chat():
                 yield f"data: {json.dumps({'type': 'status', 'message': f'กำลังวิเคราะห์ความหมายและค้นหา...'}, ensure_ascii=False)}\n\n"
                 logger.info(f"RAG searching for keywords: {keywords}")
                 
-                # 1. FTS Search
+                # 1. FTS Search (fast indexed lookup)
                 fts_results = search_sqlite_fts(keywords, limit=5)
                 if not fts_results:
                     words = [w for w in keywords.split() if len(w) > 1]
                     if words:
                         fts_results = search_sqlite_fts(words, limit=5)
                 
-                # 2. Vector Search (Semantic) using full user message
+                # 2. Vector Search (Semantic) only when FTS returned 0 results
                 vector_results = []
-                gemini_key = Config.GEMINI_API_KEY
+                voyage_key = os.environ.get("VOYAGE_API_KEY")
                 db_url = os.environ.get("TURSO_DATABASE_URL")
-                if gemini_key and db_url and "turso.io" in db_url:
+                if voyage_key and db_url and "turso.io" in db_url and len(fts_results) == 0:
                     try:
-                        from backend.utils.youtube import generate_embeddings_gemini
+                        from backend.utils.youtube import generate_embeddings_voyage
                         from backend.utils.search_db import search_vector
-                        query_embs = generate_embeddings_voyage([last_message], os.environ.get("VOYAGE_API_KEY"))
+                        query_embs = generate_embeddings_voyage([last_message], voyage_key)
                         if query_embs:
                             vector_results = search_vector(query_embs[0], limit=5)
                     except Exception as ve:
@@ -602,8 +988,13 @@ def chat():
                     
                     context_map = fetch_batch_surrounding_context(context_items, window_seconds=30)
                     
-                    # Map video titles from frontend payload
+                    # Map video titles from frontend payload or local channel cache
                     video_list = data.get("videos", [])
+                    if not video_list:
+                        try:
+                            video_list = youtube_client.fetch_channel_videos(channel_name or "@AssabiqoonPublisher", limit=5000)
+                        except Exception:
+                            video_list = []
                     video_title_map = {v.get("id"): v.get("title") for v in video_list}
                     
                     context_text = "อ้างอิงจากข้อมูลซับไตเติ้ลในฐานข้อมูล:\n"

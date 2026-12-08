@@ -54,7 +54,7 @@ custom_theme = Theme({
     "groq": "bold magenta",
     "gemini": "bold blue",
 })
-console = Console(theme=custom_theme, force_terminal=True, force_interactive=True)
+console = Console(theme=custom_theme, force_terminal=True, force_interactive=True, width=65)
 
 # ══════════════════════════════════════════════════════════════
 #  Helper Functions
@@ -227,6 +227,7 @@ def transcribe_with_groq_direct(send_path, groq_api_key, progress=None, task_id=
                     "model": "whisper-large-v3-turbo",
                     "response_format": "verbose_json",
                     "language": "th",
+                    "prompt": "การบรรยายศาสนาอิสลามภาษาไทยผสมคำศัพท์ภาษาอาหรับ เช่น อัลลอฮ์ เราะซูล ซุนนะฮ์ หะดีษ อะกีดะฮ์ เตาฮีด บิดอะฮ์ ฟิกฮ์ ดุอาอ์ สะลัฟ อัลกุรอาน ศอฮาบะฮ์ อิคลาศ รอมฎอน ละหมาด บิสมิลลาฮ์",
                 }
                 response = requests.post(url, headers=headers, files=files, data=data, timeout=300)
 
@@ -287,12 +288,12 @@ def transcribe_with_groq(audio_path, groq_api_key, temp_dir, progress=None, task
     if total_seconds < 1800:
         send_path = compress_for_groq(audio_path, temp_dir)
         if progress and task_id:
-            progress.update(task_id, description="[groq]Groq Whisper: Transcribing...[/groq]")
+            progress.update(task_id, description="[groq]Transcribing...[/groq]")
         try:
             transcript = transcribe_with_groq_direct(send_path, groq_api_key, progress, task_id)
             if progress and task_id:
                 progress.update(task_id, completed=100,
-                                 description=f"[success]Groq Whisper Done ({len(transcript)} segments)[/success]")
+                                 description=f"[success]Groq Done ({len(transcript)} segs)[/success]")
             if send_path != audio_path and os.path.exists(send_path):
                 try: os.remove(send_path)
                 except: pass
@@ -313,7 +314,7 @@ def transcribe_with_groq(audio_path, groq_api_key, temp_dir, progress=None, task
         except: pass
 
     if progress and task_id:
-        progress.update(task_id, description="[groq]Groq Whisper: Splitting original audio...[/groq]")
+        progress.update(task_id, description="[groq]Splitting audio...[/groq]")
 
     split_proc = subprocess.run([
         ffmpeg_exe, "-y", "-i", audio_path,
@@ -333,7 +334,7 @@ def transcribe_with_groq(audio_path, groq_api_key, temp_dir, progress=None, task
     try:
         for idx, chunk_path in enumerate(chunks):
             if progress and task_id:
-                progress.update(task_id, description=f"[groq]Groq: Chunk {idx+1}/{len(chunks)}...[/groq]")
+                progress.update(task_id, description=f"[groq]Chunk {idx+1}/{len(chunks)}...[/groq]")
 
             send_chunk_path = compress_for_groq(chunk_path, temp_dir)
             chunk_audio_infos.append(dict(LAST_AUDIO_PROCESSING_INFO))
@@ -372,7 +373,7 @@ def transcribe_with_groq(audio_path, groq_api_key, temp_dir, progress=None, task
 
     if progress and task_id:
         progress.update(task_id, completed=100,
-                         description=f"[success]Groq Whisper Done ({len(merged_transcript)} segments via {len(chunks)} chunks)[/success]")
+                         description=f"[success]Groq Done ({len(merged_transcript)} segs)[/success]")
 
     return merged_transcript
 
@@ -382,15 +383,16 @@ def transcribe_with_gemini(audio_path, client, progress=None, task_id=None):
         raise Exception("Gemini client not available")
 
     if progress and task_id:
-        progress.update(task_id, description="[gemini]☁️ Gemini: Uploading audio...[/gemini]")
+        progress.update(task_id, description="[gemini]☁️ Uploading...[/gemini]")
 
     myfile = client.files.upload(file=audio_path)
 
     prompt = """
-    You are an expert transcriptionist. Please transcribe the following Thai speech accurately.
-    Return the transcription as a JSON array of objects. 
+    You are an expert bilingual Thai and Arabic Islamic lecture transcriptionist.
+    Transcribe the following audio accurately, preserving Thai speech in Thai and Islamic/Arabic terms or Quranic verses accurately (either in clean Arabic script or standard Thai Islamic transliteration, e.g. อัลลอฮ์, ซุนนะฮ์, เตาฮีด, บิดอะฮ์, หะดีษ, อะกีดะฮ์).
+    Return the transcription as a JSON array of objects.
     Each object MUST have:
-    - "text": The spoken text (in Thai).
+    - "text": The spoken text (Thai + Arabic terms accurately preserved).
     - "start": The start time in seconds (float).
     - "duration": The duration of the text segment in seconds (float).
     - "speaker": The name or identity of the speaker, or null.
@@ -398,7 +400,7 @@ def transcribe_with_gemini(audio_path, client, progress=None, task_id=None):
     """
 
     if progress and task_id:
-        progress.update(task_id, description="[gemini]🤖 Gemini: Transcribing...[/gemini]")
+        progress.update(task_id, description="[gemini]🤖 Transcribing...[/gemini]")
 
     max_retries = 10
     full_text = ""
@@ -421,7 +423,7 @@ def transcribe_with_gemini(audio_path, client, progress=None, task_id=None):
                     chunks += 1
                     if progress and task_id:
                         progress.update(task_id,
-                                        description=f"[gemini]🤖 Gemini: Receiving... ({chunks} chunks)[/gemini]")
+                                        description=f"[gemini]🤖 Receiving... ({chunks})[/gemini]")
             break  # Success
         except Exception as e:
             error_str = str(e).lower()
@@ -458,7 +460,7 @@ def transcribe_with_gemini(audio_path, client, progress=None, task_id=None):
 
     if progress and task_id:
         progress.update(task_id, completed=100,
-                        description=f"[success]✅ Gemini Done ({len(transcript)} segments)[/success]")
+                        description=f"[success]✅ Gemini Done ({len(transcript)} segs)[/success]")
 
     return transcript
 
@@ -544,20 +546,20 @@ def main():
 
     progress = Progress(
         SpinnerColumn(),
-        TextColumn("[progress.description]{task.description}"),
+        TextColumn("[bold cyan]{task.description:<20}"),
         BarColumn(complete_style="green", finished_style="bold green"),
         TextColumn("[progress.percentage]{task.percentage:>3.0f}%"),
         TimeRemainingColumn(),
         console=console,
-        redirect_stdout=False,
-        redirect_stderr=False,
+        redirect_stdout=True,
+        redirect_stderr=True,
     )
 
     # Suppress ALL loggers during progress to prevent stderr corruption
     logging.disable(logging.CRITICAL)
 
     with progress:
-        main_task = progress.add_task("[bold cyan]🎬 Overall Progress[/bold cyan]", total=total)
+        main_task = progress.add_task("[bold cyan]Overall Progress[/bold cyan]", total=total)
         status_task = progress.add_task("[dim]Initializing...[/dim]", total=None)
 
         for i, video in enumerate(missing_videos, 1):
@@ -565,12 +567,11 @@ def main():
             title = video["title"]
             audio_path = os.path.join(temp_audio_dir, f"{vid}.m4a")
 
-            # Show current video info
-            short_title = title[:40] + "..." if len(title) > 40 else title
-            progress.update(status_task, description=f"[yellow]📺 {i}/{total}: {short_title}[/yellow]")
-
+            # Print current video info ABOVE the progress bar to avoid Thai text breaking terminal width calculations
+            progress.console.print(f"\n[bold yellow]📺 {i}/{total}: {title}[/bold yellow]")
+            
             # ── Step 1: Download Audio ──
-            progress.update(status_task, description=f"[cyan]📥 Downloading {vid}...[/cyan]")
+            progress.update(status_task, description="[cyan]📥 DL...[/cyan]")
 
             def hook(d):
                 if d['status'] == 'downloading':
@@ -579,7 +580,7 @@ def main():
                     p_str = re.sub(r'\x1b\[[0-9;]*m', '', p_str)
                     try:
                         pct = float(p_str)
-                        progress.update(status_task, description=f"[cyan]📥 Downloading {vid}... {pct:.0f}%[/cyan]")
+                        progress.update(status_task, description=f"[cyan]📥 DL {pct:.0f}%[/cyan]")
                     except:
                         pass
 
@@ -606,6 +607,7 @@ def main():
                 'js_runtimes': {'node': {}},  # ใช้ Node.js แก้ YouTube n challenge
                 'rm_cachedir': True,  # Clear cache to fix 403 Forbidden
                 'logger': _ydl_logger,  # Prevent yt-dlp stderr from corrupting Rich progress
+                'extractor_args': {'youtube': {'player_client': ['android', 'web']}}, # Fix 403 Forbidden
             }
             if cookies_file:
                 ydl_opts['cookiefile'] = cookies_file
@@ -623,7 +625,8 @@ def main():
             dl_ok = False
             if actual_audio_path:
                 file_mb = os.path.getsize(actual_audio_path) / (1024 * 1024)
-                progress.update(status_task, description=f"[green]✅ Audio Cached ({file_mb:.1f}MB)[/green]")
+                progress.update(status_task, description=f"[green]✅ Cached ({file_mb:.1f}MB)[/green]")
+                progress.console.print(f"  [dim]📥 Audio cached ({file_mb:.1f}MB)[/dim]")
                 dl_ok = True
                 audio_path = actual_audio_path
             else:
@@ -639,13 +642,15 @@ def main():
                             break
                     
                     if actual_audio_path:
-                        progress.update(status_task, description="[green]✅ Audio Downloaded[/green]")
+                        progress.update(status_task, description="[green]✅ Downloaded[/green]")
+                        progress.console.print("  [dim]📥 Audio downloaded[/dim]")
                         dl_ok = True
                         audio_path = actual_audio_path
                     else:
                         raise FileNotFoundError("Could not locate downloaded audio file with expected extension.")
                 except Exception as e:
-                    progress.update(status_task, description=f"[red]❌ Download Failed: {str(e)[:50]}[/red]")
+                    progress.update(status_task, description=f"[red]❌ DL Failed: {str(e)[:15]}[/red]")
+                    progress.console.print(f"  [red]❌ DL Failed: {str(e)[:60]}[/red]")
 
             if not dl_ok:
                 failed_count += 1
@@ -653,7 +658,7 @@ def main():
                 continue
 
             # ── Step 2: Transcribe (Groq → Gemini fallback) ──
-            progress.update(status_task, description="[magenta]🧠 AI Transcribing (Groq)...[/magenta]")
+            progress.update(status_task, description="[magenta]🧠 AI (Groq)...[/magenta]")
             transcript = None
             used_engine = None
             quality_audio_info = {}
@@ -667,9 +672,10 @@ def main():
                     used_engine = "Groq"
                     quality_audio_info = dict(LAST_AUDIO_PROCESSING_INFO)
                     groq_count += 1
-                    progress.update(status_task, description=f"[magenta]⚡ Groq done in {elapsed:.1f}s[/magenta]")
+                    progress.update(status_task, description=f"[magenta]⚡ Groq ({elapsed:.1f}s)[/magenta]")
                 except Exception as e:
-                    progress.update(status_task, description=f"[yellow]⚠️ Groq failed, trying Gemini...[/yellow]")
+                    progress.update(status_task, description="[yellow]⚠️ Groq failed, Gemini...[/yellow]")
+                    progress.console.print(f"  [yellow]⚠️ Groq Error: {str(e)[:100]}[/yellow]")
 
             # Try 2: Gemini (fallback)
             if not transcript and gemini_client:
@@ -681,12 +687,14 @@ def main():
                     used_engine = "Gemini"
                     quality_audio_info = {"original_path": audio_path, "original_size_mb": round(os.path.getsize(audio_path) / (1024 * 1024), 2) if os.path.exists(audio_path) else None, "compressed": False}
                     gemini_count += 1
-                    progress.update(status_task, description=f"[blue]🤖 Gemini done in {elapsed:.1f}s[/blue]")
+                    progress.update(status_task, description=f"[blue]🤖 Gemini ({elapsed:.1f}s)[/blue]")
                 except Exception as e:
-                    progress.update(status_task, description=f"[red]❌ Gemini also failed[/red]")
+                    progress.update(status_task, description="[red]❌ Gemini failed[/red]")
+                    progress.console.print(f"  [red]❌ Gemini Error: {str(e)[:100]}[/red]")
 
             if not transcript:
-                progress.update(status_task, description=f"[red]❌ All AI engines failed for {vid}[/red]")
+                progress.update(status_task, description="[red]❌ All engines failed[/red]")
+                progress.console.print("  [red]❌ AI Transcription Failed (all engines)[/red]")
                 append_quality_report(assess_transcript_quality(video, [], quality_audio_info, used_engine, status="failed", error="all_ai_engines_failed"))
                 failed_count += 1
                 progress.update(main_task, advance=1)
@@ -699,19 +707,21 @@ def main():
                 continue
 
             # ── Step 3: Save to Database ──
-            progress.update(status_task, description="[blue]💾 Saving to Database...[/blue]")
+            progress.update(status_task, description="[blue]💾 Saving...[/blue]")
             try:
                 db_manager.set_document("transcripts", vid, transcript)
                 from backend.utils.youtube import save_transcript_to_sqlite
                 save_transcript_to_sqlite(vid, transcript)
-                progress.update(status_task, description=f"[green]🎉 {vid} done via {used_engine} ({len(transcript)} segments)[/green]")
+                progress.update(status_task, description=f"[green]🎉 Saved ({used_engine})[/green]")
+                progress.console.print(f"  [green]✅ Success ({used_engine})[/green]")
 
                 quality_entry = assess_transcript_quality(video, transcript, quality_audio_info, used_engine)
                 append_quality_report(quality_entry)
 
                 success_count += 1
             except Exception as e:
-                progress.update(status_task, description=f"[red]❌ Save failed: {str(e)[:50]}[/red]")
+                progress.update(status_task, description=f"[red]❌ Save failed: {str(e)[:15]}[/red]")
+                progress.console.print(f"  [red]❌ Save to DB failed: {str(e)[:60]}[/red]")
                 failed_count += 1
 
             # ── Cleanup ──

@@ -47,6 +47,14 @@ def ensure_tables(client):
                 timestamp UNINDEXED,
                 text,
                 norm_text
+            )""",
+            """CREATE TABLE IF NOT EXISTS book_drafts (
+                video_id TEXT PRIMARY KEY,
+                title TEXT,
+                style TEXT DEFAULT 'book',
+                draft_text TEXT,
+                status TEXT DEFAULT 'draft',
+                updated_at REAL
             )"""
         ])
         
@@ -70,9 +78,9 @@ def ensure_tables(client):
     except Exception as e:
         logger.error(f"Failed to ensure database tables and indexes: {e}")
 
-def search_sqlite_fts(query: Any, limit: int = 50, video_ids: List[str] = None) -> List[Dict[str, Any]]:
+def search_sqlite_fts(query: Any, limit: int = 50, video_ids: List[str] = None, exact_only: bool = False) -> List[Dict[str, Any]]:
     """
-    Search using Turso FTS5.
+    Search using Turso FTS5 with exact-first precision.
     If video_ids is provided, filter by those videos.
     Returns results grouped by video_id with matched snippets.
     Supports single query string or list of query strings (synonyms/alternative queries).
@@ -87,16 +95,14 @@ def search_sqlite_fts(query: Any, limit: int = 50, video_ids: List[str] = None) 
     if isinstance(query, str):
         queries = [query]
     else:
-        queries = query
+        queries = list(query)
 
     from backend.utils.search import normalize_text
     
     clauses = []
-    like_clauses = []
-    like_params = []
     
     for q in queries:
-        clean_q = q.replace('"', '').replace("'", "")
+        clean_q = q.replace('"', '').replace("'", "").strip()
         raw_terms = [term for term in clean_q.split() if term]
         if not raw_terms:
             continue
@@ -107,20 +113,18 @@ def search_sqlite_fts(query: Any, limit: int = 50, video_ids: List[str] = None) 
         if not normalized_terms:
             normalized_terms = raw_terms
             
-        # FTS5 clause: AND within words of a single synonym/query phrase
-        clause = " AND ".join(f'"{term}"*' for term in normalized_terms)
-        if len(normalized_terms) > 1:
-            clauses.append(f"({clause})")
+        # Exact mode: require contiguous phrase without loose prefix wildcards when multi-word
+        if exact_only:
+            if len(normalized_terms) > 1:
+                clauses.append('"' + " ".join(normalized_terms) + '"')
+            else:
+                clauses.append(f'"{normalized_terms[0]}"')
         else:
-            clauses.append(clause)
-            
-        # Fallback LIKE clause: AND within words of a single synonym/query phrase
-        sub_conditions = []
-        for term in normalized_terms:
-            sub_conditions.append("norm_text LIKE ?")
-            like_params.append(f"%{term}%")
-        if sub_conditions:
-            like_clauses.append(f"({' AND '.join(sub_conditions)})")
+            clause = " AND ".join(f'"{term}"*' for term in normalized_terms)
+            if len(normalized_terms) > 1:
+                clauses.append(f"({clause})")
+            else:
+                clauses.append(clause)
             
     if not clauses:
         client.close()
@@ -163,7 +167,7 @@ def search_sqlite_fts(query: Any, limit: int = 50, video_ids: List[str] = None) 
             rows = rs.rows
         except Exception as e:
             logger.error(f"Turso FTS5 error: {e}")
-            return []
+            rows = []
             
         # Group by video_id
         grouped_results = {}
@@ -212,27 +216,25 @@ def search_sqlite_fts(query: Any, limit: int = 50, video_ids: List[str] = None) 
             for m in r["matches"]:
                 final_keys.add((r["video_id"], m["start"]))
         
-        if final_keys:
+        if final_keys and len(final_keys) <= 30:
             try:
-                # Build a single query with UNION ALL for targeted index lookups
+                # Build a single query with UNION ALL for targeted index lookups (only for small result sets)
                 parts = []
                 sp_params = []
                 for vid, st in final_keys:
                     parts.append("SELECT video_id, start_time, speaker FROM transcripts WHERE video_id = ? AND start_time = ?")
                     sp_params.extend([vid, st])
                 
-                # Safeguard: if too many params, skip speaker enrichment
-                if len(sp_params) <= 1800:
-                    sp_sql = " UNION ALL ".join(parts)
-                    sp_rs = client.execute(sp_sql, sp_params)
-                    speaker_map = {}
-                    for sp_row in sp_rs.rows:
-                        speaker_map[(sp_row[0], sp_row[1])] = sp_row[2]
-                    
-                    # Fill in speaker data
-                    for r in results:
-                        for m in r["matches"]:
-                            m["speaker"] = speaker_map.get((r["video_id"], m["start"]))
+                sp_sql = " UNION ALL ".join(parts)
+                sp_rs = client.execute(sp_sql, sp_params)
+                speaker_map = {}
+                for sp_row in sp_rs.rows:
+                    speaker_map[(sp_row[0], sp_row[1])] = sp_row[2]
+                
+                # Fill in speaker data
+                for r in results:
+                    for m in r["matches"]:
+                        m["speaker"] = speaker_map.get((r["video_id"], m["start"]))
             except Exception as e:
                 logger.warning(f"Speaker enrichment failed (non-critical): {e}")
         
@@ -255,36 +257,35 @@ def search_vector(query_embedding: List[float], limit: int = 50, video_ids: List
         logger.error(f"Cannot connect to Turso DB for vector search: {e}")
         return []
         
+    # We use Turso's table-valued vector_top_k function and join with transcripts.
+    top_k = min(max(limit * 2, 10), 40)
+    emb_json = json.dumps(query_embedding)
     video_filter = ""
-    params = [json.dumps(query_embedding)]
+    params = [emb_json, emb_json]
     
     if video_ids and len(video_ids) > 900:
         video_ids = None
         
     if video_ids:
         placeholders = ",".join("?" * len(video_ids))
-        video_filter = f" AND e.video_id IN ({placeholders})"
+        video_filter = f" WHERE e.video_id IN ({placeholders})"
         params.extend(video_ids)
-        
-    # We use vector_top_k to do vector search. 
-    # Since we need to get text, we join with the transcripts table.
+
     sql = f"""
         SELECT 
             e.video_id, 
             e.start_time, 
             t.timestamp, 
             t.text, 
-            vector_distance_cos(e.embedding, vector(?)) as distance,
+            vector_distance_cos(e.embedding, vector32(?)) as distance,
             t.speaker
-        FROM transcript_embeddings e
+        FROM vector_top_k('idx_embeddings', vector32(?), {top_k}) AS v
+        JOIN transcript_embeddings e ON e.rowid = v.id
         JOIN transcripts t ON e.video_id = t.video_id AND e.start_time = t.start_time
-        WHERE vector_top_k(e.embedding, vector(?), {limit * 3})
         {video_filter}
         ORDER BY distance ASC
-        LIMIT {limit * 3}
+        LIMIT {limit}
     """
-    # Duplicate query embedding for both vector_distance_cos and vector_top_k
-    params.insert(1, json.dumps(query_embedding))
     
     try:
         rs = client.execute(sql, params)
@@ -483,5 +484,112 @@ def fetch_batch_surrounding_context(items: List[Dict[str, Any]], window_seconds:
     except Exception as e:
         logger.error(f"Error fetching batch surrounding context: {e}")
         return {}
+    finally:
+        client.close()
+
+
+def get_book_draft(video_id: str):
+    """Fetch a saved/auto-polished book draft from Turso DB."""
+    if not video_id:
+        return None
+    try:
+        client = get_db_client()
+    except Exception as e:
+        logger.error(f"Cannot connect to DB for get_book_draft: {e}")
+        return None
+    try:
+        client.execute(
+            """CREATE TABLE IF NOT EXISTS book_drafts (
+                video_id TEXT PRIMARY KEY,
+                title TEXT,
+                style TEXT DEFAULT 'book',
+                draft_text TEXT,
+                status TEXT DEFAULT 'draft',
+                updated_at REAL
+            )"""
+        )
+        rs = client.execute(
+            "SELECT video_id, title, style, draft_text, status, updated_at FROM book_drafts WHERE video_id = ?",
+            [video_id],
+        )
+        if not rs.rows:
+            return None
+        row = rs.rows[0]
+        return {
+            "video_id": row[0],
+            "title": row[1],
+            "style": row[2],
+            "draft_text": row[3],
+            "status": row[4] or "draft",
+            "updated_at": row[5],
+        }
+    except Exception as e:
+        logger.error(f"Error getting book draft for {video_id}: {e}")
+        return None
+    finally:
+        client.close()
+
+
+def save_book_draft(video_id: str, title: str, draft_text: str, style: str = "book", status: str = "draft") -> bool:
+    """Upsert a polished/edited book draft into Turso DB."""
+    if not video_id or not draft_text:
+        return False
+    try:
+        client = get_db_client()
+    except Exception as e:
+        logger.error(f"Cannot connect to DB for save_book_draft: {e}")
+        return False
+    try:
+        client.execute(
+            """CREATE TABLE IF NOT EXISTS book_drafts (
+                video_id TEXT PRIMARY KEY,
+                title TEXT,
+                style TEXT DEFAULT 'book',
+                draft_text TEXT,
+                status TEXT DEFAULT 'draft',
+                updated_at REAL
+            )"""
+        )
+        client.execute(
+            """INSERT INTO book_drafts (video_id, title, style, draft_text, status, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?)
+               ON CONFLICT(video_id) DO UPDATE SET
+                   title = excluded.title,
+                   style = excluded.style,
+                   draft_text = excluded.draft_text,
+                   status = excluded.status,
+                   updated_at = excluded.updated_at""",
+            [video_id, title or "", style, draft_text, status, time.time()],
+        )
+        return True
+    except Exception as e:
+        logger.error(f"Error saving book draft for {video_id}: {e}")
+        return False
+    finally:
+        client.close()
+
+
+def get_polished_draft_ids() -> set:
+    """Return set of video_ids that already have a polished draft in book_drafts."""
+    try:
+        client = get_db_client()
+    except Exception:
+        return set()
+    try:
+        client.execute(
+            """CREATE TABLE IF NOT EXISTS book_drafts (
+                video_id TEXT PRIMARY KEY,
+                title TEXT,
+                style TEXT DEFAULT 'book',
+                draft_text TEXT,
+                status TEXT DEFAULT 'draft',
+                updated_at REAL
+            )"""
+        )
+        rs = client.execute("SELECT video_id FROM book_drafts")
+        return {row[0] for row in rs.rows}
+    except Exception as e:
+        logger.error(f"Error listing book_drafts: {e}")
+        return set()
     finally:
         client.close()
