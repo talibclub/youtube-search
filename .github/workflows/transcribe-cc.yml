@@ -107,13 +107,13 @@ jobs:
           LIMIT="${{ github.event.inputs.polish_limit || '50' }}"
           python -u auto_polish_drafts.py --limit "$LIMIT" --workers 4
 
-      - name: Step 3 - Auto-Repair Corrupted Whisper Transcripts (10 per run)
+      - name: Step 3 - Auto-Repair Corrupted Whisper Transcripts (30 per run)
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
         run: |
-          python -u clean_corrupted_transcripts.py --limit 10
+          python -u clean_corrupted_transcripts.py --limit 30
 
       - name: Step 4 - Auto-Generate AI Vector Embeddings (Voyage AI)
         env:

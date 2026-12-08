@@ -115,10 +115,23 @@ def main():
             for r in rows
         ]
 
-        cleaned = proofread_transcript_with_gemini(transcript, gemini_client)
+        # Only send corrupted segments (+ 1 neighbor on each side for context) to Gemini — 50x faster!
+        target_indices = set()
+        for i, seg in enumerate(transcript):
+            if is_corrupted_text(seg["text"]):
+                for j in range(max(0, i - 1), min(len(transcript), i + 2)):
+                    target_indices.add(j)
+
+        sorted_idx = sorted(target_indices)
+        subset = [transcript[i] for i in sorted_idx]
+        cleaned_subset = proofread_transcript_with_gemini(subset, gemini_client, batch_size=80)
+        cleaned = [dict(seg) for seg in transcript]
+        for pos, orig_idx in enumerate(sorted_idx):
+            cleaned[orig_idx]["text"] = cleaned_subset[pos]["text"]
+
         save_transcript_to_sqlite(vid, cleaned)
         remaining = sum(1 for s in cleaned if is_corrupted_text(s["text"]))
-        print(f"  Repaired and saved! Remaining corrupted lines: {remaining}")
+        print(f"  Repaired ({len(sorted_idx)}/{len(transcript)} segs checked) and saved! Remaining corrupted lines: {remaining}")
 
 
 if __name__ == "__main__":

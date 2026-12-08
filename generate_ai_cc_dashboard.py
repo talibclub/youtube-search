@@ -277,7 +277,7 @@ def proofread_transcript_with_gemini(transcript, gemini_client, progress=None, t
         return transcript
 
     cleaned = [dict(seg) for seg in transcript]
-    proofread_models = ["gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"]
+    proofread_models = ["gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-3.8-flash", "gemini-flash-latest"]
     total_batches = (len(cleaned) + batch_size - 1) // batch_size
 
     for b_idx in range(total_batches):
