@@ -34,15 +34,15 @@ try {
 
     # Step 1: Gemini Free Vector Embeddings (Search Accuracy First, Reverse Order)
     "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] [1/3] Vector Embeddings (--reverse --limit-videos $EmbedLimit)" | Out-File -Append -FilePath $LogFile -Encoding utf8
-    python -u generate_embeddings_backfill.py --reverse --limit-videos $EmbedLimit 2>&1 | Out-File -Append -FilePath $LogFile -Encoding utf8
+    python -u generate_embeddings_backfill.py --reverse --limit-videos $EmbedLimit --window-seconds 90 2>&1 | Out-File -Append -FilePath $LogFile -Encoding utf8
 
     # Step 2: Residential-IP CC Transcription (No Cookies Required, Reverse Order)
     "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] [2/3] CC Transcription (--no-cookies --reverse --limit $TranscribeLimit)" | Out-File -Append -FilePath $LogFile -Encoding utf8
     python -u generate_ai_cc_dashboard.py --no-cookies --reverse --limit $TranscribeLimit 2>&1 | Out-File -Append -FilePath $LogFile -Encoding utf8
 
-    # Step 3: Unabridged Book-Draft Polishing (Lowest Priority / Last)
-    "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] [3/3] Unabridged Book Polish (--limit $PolishLimit --workers 2)" | Out-File -Append -FilePath $LogFile -Encoding utf8
-    python -u auto_polish_drafts.py --limit $PolishLimit --workers 2 2>&1 | Out-File -Append -FilePath $LogFile -Encoding utf8
+    # Step 3: Unabridged Book-Draft Polishing (Reverse Order, 3 Parallel Workers)
+    "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] [3/3] Unabridged Book Polish (--reverse --limit $PolishLimit --workers 3)" | Out-File -Append -FilePath $LogFile -Encoding utf8
+    python -u auto_polish_drafts.py --reverse --limit $PolishLimit --workers 3 2>&1 | Out-File -Append -FilePath $LogFile -Encoding utf8
 
     "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] === HOME LAPTOP RUN FINISHED ===" | Out-File -Append -FilePath $LogFile -Encoding utf8
 }

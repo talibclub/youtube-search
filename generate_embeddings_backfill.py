@@ -143,7 +143,7 @@ def main() -> None:
     parser.add_argument("--limit-videos", type=int, default=45, help="Maximum videos to process in this run.")
     parser.add_argument("--embed-batch-size", type=int, default=25, help="Paragraphs per Gemini batchEmbedContents request.")
     parser.add_argument("--insert-batch-size", type=int, default=50, help="Embeddings per DB insert batch.")
-    parser.add_argument("--window-seconds", type=float, default=60.0, help="Seconds per semantic paragraph window.")
+    parser.add_argument("--window-seconds", type=float, default=90.0, help="Seconds per semantic paragraph window.")
     parser.add_argument("--sleep", type=float, default=0.3, help="Seconds to pause between videos.")
     parser.add_argument("--reverse", action="store_true", help="Process videos in reverse order so 2 machines never collide.")
     args = parser.parse_args()
@@ -217,7 +217,7 @@ def main() -> None:
 
                 t_vid = time.time()
                 raw_rows = fetch_transcript_rows(worker_client, video_id)
-                rows = group_rows_into_windows(raw_rows, window_seconds=args.window_seconds, max_chars=1400)
+                rows = group_rows_into_windows(raw_rows, window_seconds=args.window_seconds, max_chars=1800)
                 texts = [row["text"] or "" for row in rows]
 
                 if not texts:

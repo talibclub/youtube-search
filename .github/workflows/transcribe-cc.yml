@@ -1,36 +1,36 @@
-name: Cloud Auto-Transcribe & Book Polish
+name: Cloud Auto-Transcribe, Vector Search & Book Polish
 
 on:
   schedule:
-    # รันอัตโนมัติทุกๆ 1 ชั่วโมงที่นาที :17 (หลีกเลี่ยงนาที :00 ที่คนทั่วโลกตั้ง cron ชนกัน)
-    - cron: '17 * * * *'
+    # รันอัตโนมัติทุก 30 นาที (นาที :17 และ :47 เลี่ยงนาที :00 ที่คิวแน่น)
+    # มี concurrency queue จึงไม่รันทับกัน และทำงานต่อเนื่องไม่ปล่อยว่าง
+    - cron: '17,47 * * * *'
   workflow_dispatch:
     inputs:
-      repair_limit:
-        description: 'จำนวนคลิปที่ซ่อมคำเพี้ยนในสคริปต์ (รันหลังสร้าง Vector เพื่อไม่ให้ขวางคิว, แนะนำ 15)'
-        required: false
-        default: '15'
       embed_limit:
-        description: 'จำนวนคลิปที่สร้าง AI Vector Embeddings ต่อรอบด้วย Gemini ฟรี (รันเป็นอันดับแรก, แนะนำ 60)'
+        description: 'จำนวนคลิปที่สร้าง AI Vector Embeddings ต่อรอบ (Job 1 ขนาน, แนะนำ 100)'
+        required: false
+        default: '100'
+      polish_limit:
+        description: 'จำนวนคลิปที่เกลาหนังสือฉบับเต็มต่อรอบ (Job 2 ขนาน, แนะนำ 60)'
         required: false
         default: '60'
-      transcribe_limit:
-        description: 'จำนวนคลิปที่ถอดเสียง CC บนคลาวด์ (ทำงานเฉพาะเมื่อมี YOUTUBE_COOKIES_B64)'
+      repair_limit:
+        description: 'จำนวนคลิปที่ซ่อมคำเพี้ยนในสคริปต์ต่อรอบ (Job 2 ขนาน, แนะนำ 15)'
         required: false
-        default: '40'
-      polish_limit:
-        description: 'จำนวนคลิปที่เกลาภาษาทำหนังสือ (รันเป็นขั้นตอนสุดท้าย)'
-        required: false
-        default: '30'
+        default: '15'
 
 concurrency:
   group: transcribe-and-polish
   cancel-in-progress: false
 
 jobs:
-  transcribe-and-polish:
+  # ═══════════════════════════════════════════════════════════
+  #  JOB 1 (PARALLEL): Sync Channel + AI Vector Embeddings
+  # ═══════════════════════════════════════════════════════════
+  vector-embeddings:
     runs-on: ubuntu-latest
-    timeout-minutes: 110
+    timeout-minutes: 55
     permissions:
       contents: write
 
@@ -43,25 +43,11 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Set up Node.js (for yt-dlp YouTube challenge)
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-
-      - name: Install FFmpeg & Python dependencies
+      - name: Install Python dependencies
         run: |
-          sudo apt-get update && sudo apt-get install -y ffmpeg
           pip install --upgrade pip
           pip install -r backend/requirements.txt
-          pip install rich imageio-ffmpeg
-
-      - name: Restore YouTube cookies (if provided)
-        env:
-          YOUTUBE_COOKIES_B64: ${{ secrets.YOUTUBE_COOKIES_B64 }}
-        run: |
-          if [ -n "$YOUTUBE_COOKIES_B64" ]; then
-            echo "$YOUTUBE_COOKIES_B64" | base64 -d > cookies.txt
-          fi
+          pip install rich
 
       - name: Step 0 - Auto-Sync New YouTube Videos to Channel Cache
         env:
@@ -93,7 +79,7 @@ jobs:
             git push
           fi
 
-      - name: Step 1 - Auto-Generate AI Vector Embeddings (Google Gemini Free Semantic Search - Priority 1)
+      - name: Step 1 - Generate AI Vector Embeddings (Google Gemini Free 1024-dim)
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
@@ -101,38 +87,35 @@ jobs:
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
         run: |
           if [ -z "$GEMINI_API_KEY" ] && [ -z "$GEMINI_API_KEYS" ]; then
-            echo "GEMINI_API_KEY / GEMINI_API_KEYS not set in GitHub Secrets, skipping embeddings step."
+            echo "GEMINI_API_KEY / GEMINI_API_KEYS not set in GitHub Secrets, skipping embeddings."
             exit 0
           fi
-          LIMIT="${{ github.event.inputs.embed_limit || '60' }}"
-          python -u generate_embeddings_backfill.py --limit-videos "$LIMIT"
+          LIMIT="${{ github.event.inputs.embed_limit || '100' }}"
+          python -u generate_embeddings_backfill.py --limit-videos "$LIMIT" --window-seconds 90
 
-      - name: Step 2 - Auto-Repair Corrupted Whisper Transcripts (Fast Batch)
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
-          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+  # ═══════════════════════════════════════════════════════════
+  #  JOB 2 (PARALLEL): Unabridged Book Polishing + QA Repair
+  # ═══════════════════════════════════════════════════════════
+  book-polish-and-repair:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python dependencies
         run: |
-          LIMIT="${{ github.event.inputs.repair_limit || '15' }}"
-          python -u clean_corrupted_transcripts.py --limit "$LIMIT"
+          pip install --upgrade pip
+          pip install -r backend/requirements.txt
+          pip install rich
 
-      - name: Step 3 - Auto-Transcribe New & Missing CC Videos (Cloud fallback if cookies set)
-        env:
-          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
-          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
-          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
-          YOUTUBE_COOKIES_B64: ${{ secrets.YOUTUBE_COOKIES_B64 }}
-        run: |
-          if [ -z "$YOUTUBE_COOKIES_B64" ]; then
-            echo "No YOUTUBE_COOKIES_B64 in Secrets (local PC handles transcription). Skipping cloud transcribe."
-            exit 0
-          fi
-          LIMIT="${{ github.event.inputs.transcribe_limit || '40' }}"
-          python -u generate_ai_cc_dashboard.py --limit "$LIMIT"
-
-      - name: Step 4 - Parallel AI QA Check & Book-Draft Polishing (Lowest Priority / Last)
+      - name: Step 1 - Unabridged Book-Draft Polishing (Parallel 3 Workers)
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
@@ -140,5 +123,14 @@ jobs:
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
           YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
         run: |
-          LIMIT="${{ github.event.inputs.polish_limit || '30' }}"
-          python -u auto_polish_drafts.py --limit "$LIMIT" --workers 2
+          LIMIT="${{ github.event.inputs.polish_limit || '60' }}"
+          python -u auto_polish_drafts.py --limit "$LIMIT" --workers 3
+
+      - name: Step 2 - Repair Corrupted Whisper Transcripts (Fast Batch)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: |
+          LIMIT="${{ github.event.inputs.repair_limit || '15' }}"
+          python -u clean_corrupted_transcripts.py --limit "$LIMIT"

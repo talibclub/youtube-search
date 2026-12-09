@@ -64,6 +64,7 @@ def main():
     parser.add_argument("--channel", default="@AssabiqoonPublisher")
     parser.add_argument("--limit", type=int, default=40, help="Max videos to polish per run (0 = unlimited)")
     parser.add_argument("--workers", type=int, default=2, help="Number of parallel video workers (default: 2)")
+    parser.add_argument("--reverse", action="store_true", help="Polish oldest videos first so 2 machines never collide")
     args = parser.parse_args()
 
     print(f"[auto_polish] Checking channel {args.channel} (workers={args.workers})...")
@@ -90,6 +91,9 @@ def main():
     if not ordered_candidates:
         print("[auto_polish] All transcribed videos already have polished & QA-checked drafts!")
         return
+
+    if args.reverse:
+        ordered_candidates = list(reversed(ordered_candidates))
 
     targets = ordered_candidates[: args.limit] if args.limit > 0 else ordered_candidates
     print(f"[auto_polish] Found {len(ordered_candidates)} unpolished videos. Processing {len(targets)} with {args.workers} parallel workers...")
