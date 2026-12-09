@@ -105,14 +105,15 @@ jobs:
       - name: Step 2 - Auto-Generate AI Vector Embeddings (Google Gemini Free Semantic Search)
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
         run: |
-          if [ -z "$GEMINI_API_KEY" ]; then
-            echo "GEMINI_API_KEY not set in GitHub Secrets, skipping embeddings step."
+          if [ -z "$GEMINI_API_KEY" ] && [ -z "$GEMINI_API_KEYS" ]; then
+            echo "GEMINI_API_KEY / GEMINI_API_KEYS not set in GitHub Secrets, skipping embeddings step."
             exit 0
           fi
-          LIMIT="${{ github.event.inputs.embed_limit || '45' }}"
+          LIMIT="${{ github.event.inputs.embed_limit || '60' }}"
           python -u generate_embeddings_backfill.py --limit-videos "$LIMIT"
 
       - name: Step 3 - Auto-Transcribe New & Missing CC Videos (Cloud fallback if cookies set)

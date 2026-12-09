@@ -3,6 +3,9 @@ import json
 import os
 import sys
 import time
+import queue
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import libsql_client
@@ -144,17 +147,22 @@ def main() -> None:
     parser.add_argument("--sleep", type=float, default=0.3, help="Seconds to pause between videos.")
     args = parser.parse_args()
 
-    api_key = os.environ.get("GEMINI_API_KEY")
+    raw_multi = os.environ.get("GEMINI_API_KEYS", "")
+    api_keys = [k.strip() for k in raw_multi.split(",") if k.strip()]
+    primary_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+    if primary_key and primary_key not in api_keys:
+        api_keys.insert(0, primary_key)
+
     db_url = os.environ.get("TURSO_DATABASE_URL")
-    if not api_key:
-        console.print("[bold red]❌ GEMINI_API_KEY is missing in .env[/bold red]")
+    if not api_keys:
+        console.print("[bold red]❌ GEMINI_API_KEY / GEMINI_API_KEYS is missing in .env[/bold red]")
         sys.exit(1)
     if not db_url or "turso.io" not in db_url:
         console.print("[bold red]❌ TURSO_DATABASE_URL must point to Turso for vector embeddings.[/bold red]")
         sys.exit(1)
 
-    console.print(Panel("[bold cyan]🚀 Assabiqoon Semantic Embeddings (Google Gemini - Free 1024-dim)[/bold cyan]\n"
-                        "[dim]Grouping transcripts into ~45s semantic paragraphs and generating vector embeddings...[/dim]",
+    console.print(Panel(f"[bold cyan]🚀 Assabiqoon Semantic Embeddings (Google Gemini - Free 1024-dim | {len(api_keys)} API key(s))[/bold cyan]\n"
+                        "[dim]Grouping transcripts into ~60s semantic paragraphs and generating vector embeddings in parallel...[/dim]",
                         border_style="cyan"))
 
     client = get_db_client()
@@ -183,46 +191,79 @@ def main() -> None:
     # Keep warnings visible so rate-limit/quota logs are never hidden
     logging.basicConfig(level=logging.WARNING, format="[%(levelname)s] %(message)s")
 
-    daily_quota_hit = False
-    for index, video_id in enumerate(video_ids, start=1):
-        t_vid = time.time()
-        raw_rows = fetch_transcript_rows(client, video_id)
-        rows = group_rows_into_windows(raw_rows, window_seconds=args.window_seconds, max_chars=1400)
-        texts = [row["text"] or "" for row in rows]
+    # Pre-warm title map once before parallel workers start
+    fetch_video_title(client, video_ids[0])
 
-        if not texts:
-            continue
+    work_q: queue.Queue = queue.Queue()
+    for idx, vid in enumerate(video_ids, start=1):
+        work_q.put((idx, vid))
 
-        video_title = fetch_video_title(client, video_id)
-        short_title = video_title[:45] + "..." if len(video_title) > 45 else video_title
+    db_lock = threading.Lock()
+    stats_lock = threading.Lock()
+    total_vids = len(video_ids)
 
+    def _worker(worker_idx: int, key: str):
+        nonlocal success, failed
+        worker_client = get_db_client()
         try:
-            embeddings = generate_embeddings_gemini(texts, api_key, task_type="RETRIEVAL_DOCUMENT")
-        except RuntimeError as qe:
-            if "GEMINI_DAILY_QUOTA_EXHAUSTED" in str(qe):
-                print(f"[{index}/{len(video_ids)}] Daily Gemini Embedding quota reached. Stopping cleanly so next run resumes.")
-                daily_quota_hit = True
-                break
-            embeddings = []
+            while True:
+                try:
+                    index, video_id = work_q.get_nowait()
+                except queue.Empty:
+                    return
 
-        if len(embeddings) == len(rows):
-            try:
-                save_embeddings(client, video_id, rows, embeddings, args.insert_batch_size)
-                done.add(video_id)
-                checkpoint["done_video_ids"] = sorted(done)
-                checkpoint["last_video_id"] = video_id
-                checkpoint["updated_at"] = time.time()
-                save_checkpoint(checkpoint)
-                success += 1
-                print(f"[{index}/{len(video_ids)}] OK ({time.time()-t_vid:.1f}s) {video_id} ({len(rows)} windows) | {short_title}")
-            except Exception as save_err:
-                failed += 1
-                print(f"[{index}/{len(video_ids)}] SAVE_ERR {video_id}: {str(save_err)[:100]}")
-        else:
-            failed += 1
-            print(f"[{index}/{len(video_ids)}] FAIL ({time.time()-t_vid:.1f}s) {video_id} (got {len(embeddings)}/{len(rows)}) | {short_title}")
+                t_vid = time.time()
+                raw_rows = fetch_transcript_rows(worker_client, video_id)
+                rows = group_rows_into_windows(raw_rows, window_seconds=args.window_seconds, max_chars=1400)
+                texts = [row["text"] or "" for row in rows]
 
-        time.sleep(args.sleep)
+                if not texts:
+                    work_q.task_done()
+                    continue
+
+                video_title = fetch_video_title(worker_client, video_id)
+                short_title = video_title[:45] + "..." if len(video_title) > 45 else video_title
+
+                try:
+                    embeddings = generate_embeddings_gemini(texts, key, task_type="RETRIEVAL_DOCUMENT")
+                except RuntimeError as qe:
+                    if "GEMINI_DAILY_QUOTA_EXHAUSTED" in str(qe):
+                        print(f"[Key #{worker_idx}] Daily quota reached. Re-queuing {video_id} and retiring key.")
+                        work_q.put((index, video_id))
+                        work_q.task_done()
+                        return
+                    embeddings = []
+
+                if len(embeddings) == len(rows):
+                    try:
+                        with db_lock:
+                            save_embeddings(worker_client, video_id, rows, embeddings, args.insert_batch_size)
+                            done.add(video_id)
+                            checkpoint["done_video_ids"] = sorted(done)
+                            checkpoint["last_video_id"] = video_id
+                            checkpoint["updated_at"] = time.time()
+                            save_checkpoint(checkpoint)
+                        with stats_lock:
+                            success += 1
+                        print(f"[K{worker_idx} {index}/{total_vids}] OK ({time.time()-t_vid:.1f}s) {video_id} ({len(rows)} windows) | {short_title}")
+                    except Exception as save_err:
+                        with stats_lock:
+                            failed += 1
+                        print(f"[K{worker_idx} {index}/{total_vids}] SAVE_ERR {video_id}: {str(save_err)[:100]}")
+                else:
+                    with stats_lock:
+                        failed += 1
+                    print(f"[K{worker_idx} {index}/{total_vids}] FAIL ({time.time()-t_vid:.1f}s) {video_id} (got {len(embeddings)}/{len(rows)}) | {short_title}")
+
+                work_q.task_done()
+                time.sleep(args.sleep)
+        finally:
+            worker_client.close()
+
+    with ThreadPoolExecutor(max_workers=len(api_keys)) as pool:
+        futs = [pool.submit(_worker, i + 1, k) for i, k in enumerate(api_keys)]
+        for f in futs:
+            f.result()
 
     # Final Summary
     total_time = time.time() - start_time

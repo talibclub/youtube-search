@@ -128,7 +128,10 @@ def retry_with_backoff(retries: int = 3, backoff_in_seconds: float = 1.0):
 
 from backend.utils.db import DatabaseManager
 
-_gemini_embed_window: List[tuple] = []  # (timestamp, char_count) for sliding 60s TPM governor
+import threading as _threading
+
+_gemini_embed_windows: Dict[str, List[tuple]] = {}  # per-key (timestamp, char_count) for sliding 60s TPM governor
+_gemini_embed_lock = _threading.Lock()
 
 
 def generate_embeddings_gemini(
@@ -139,8 +142,8 @@ def generate_embeddings_gemini(
 ) -> List[List[float]]:
     """Generates 1024-dim embeddings using free Google Gemini Embedding API (gemini-embedding-001).
 
-    Includes a sliding-window TPM governor (~34K Thai chars/min < 30K TPM free tier)
-    and smart 429 handling (respects retryDelay, aborts immediately on daily quota exhaustion).
+    Includes a thread-safe per-key sliding-window TPM governor (~34K Thai chars/min < 30K TPM free tier)
+    so multiple API keys can run in parallel at full speed without interfering with each other.
     """
     if not api_key or not texts:
         return []
@@ -170,16 +173,21 @@ def generate_embeddings_gemini(
     for batch in batches:
         batch_chars = sum(len(t) for t in batch)
 
-        # Sliding 60s TPM governor (only applies when batching multiple chunks)
+        # Thread-safe per-key sliding 60s TPM governor
         if len(texts) > 1 and max_chars_per_min > 0:
             while True:
-                now = time.time()
-                _gemini_embed_window[:] = [(ts, ch) for ts, ch in _gemini_embed_window if now - ts < 61.0]
-                used_chars = sum(ch for _, ch in _gemini_embed_window)
-                if used_chars + batch_chars <= max_chars_per_min or not _gemini_embed_window:
+                with _gemini_embed_lock:
+                    now = time.time()
+                    win = _gemini_embed_windows.setdefault(api_key, [])
+                    win[:] = [(ts, ch) for ts, ch in win if now - ts < 61.0]
+                    used_chars = sum(ch for _, ch in win)
+                    if used_chars + batch_chars <= max_chars_per_min or not win:
+                        sleep_for = 0.0
+                    else:
+                        oldest_ts = win[0][0]
+                        sleep_for = max(1.0, 61.5 - (now - oldest_ts))
+                if sleep_for <= 0.0:
                     break
-                oldest_ts = _gemini_embed_window[0][0]
-                sleep_for = max(1.0, 61.5 - (now - oldest_ts))
                 time.sleep(sleep_for)
 
         payload = {
@@ -204,22 +212,22 @@ def generate_embeddings_gemini(
                     if len(embs) == len(batch):
                         all_embeddings.extend(embs)
                         if len(texts) > 1:
-                            _gemini_embed_window.append((time.time(), batch_chars))
+                            with _gemini_embed_lock:
+                                _gemini_embed_windows.setdefault(api_key, []).append((time.time(), batch_chars))
                         batch_ok = True
                         break
                 elif r.status_code == 429:
                     body = r.text or ""
-                    # Abort immediately if daily quota (RPD) is exhausted instead of wasting time
                     if "PerDay" in body or "per day" in body.lower():
-                        logger.warning("Gemini Embedding daily quota exhausted (RPD). Stopping batch.")
+                        logger.warning("Gemini Embedding daily quota exhausted (RPD) for this key.")
                         raise RuntimeError("GEMINI_DAILY_QUOTA_EXHAUSTED")
-                    # Parse retryDelay if present, else wait 62s for the 1-minute TPM bucket to reset
                     m = _re.search(r'"retryDelay"\s*:\s*"(\d+)s"', body)
                     wait_time = int(m.group(1)) + 2 if m else 62
                     wait_time = min(max(wait_time, 15), 70)
                     logger.warning(f"Gemini Embedding 429 (TPM). Waiting {wait_time}s (retry {attempt+1}/{max_retries})...")
                     time.sleep(wait_time)
-                    _gemini_embed_window.clear()
+                    with _gemini_embed_lock:
+                        _gemini_embed_windows[api_key] = []
                 elif r.status_code >= 500:
                     wait_time = (attempt + 1) * 5
                     logger.warning(f"Gemini Embedding HTTP {r.status_code}. Waiting {wait_time}s...")
