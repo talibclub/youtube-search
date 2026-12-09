@@ -49,7 +49,22 @@ jobs:
           pip install -r backend/requirements.txt
           pip install rich
 
-      - name: Step 0 - Auto-Sync New YouTube Videos to Channel Cache
+      - name: Step 1 - Generate AI Vector Embeddings (Google Gemini Free 1024-dim)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: |
+          if [ -z "$GEMINI_API_KEY" ] && [ -z "$GEMINI_API_KEYS" ]; then
+            echo "GEMINI_API_KEY / GEMINI_API_KEYS not set in GitHub Secrets, skipping embeddings."
+            exit 0
+          fi
+          LIMIT="${{ github.event.inputs.embed_limit || '100' }}"
+          python -u generate_embeddings_backfill.py --limit-videos "$LIMIT" --window-seconds 90
+
+      - name: Step 2 - Auto-Sync New YouTube Videos to Channel Cache (Non-blocking)
+        continue-on-error: true
         env:
           YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
         run: |
@@ -78,20 +93,6 @@ jobs:
             git commit -m "chore(auto-sync): update channel video list from YouTube"
             git push
           fi
-
-      - name: Step 1 - Generate AI Vector Embeddings (Google Gemini Free 1024-dim)
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
-          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
-          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
-        run: |
-          if [ -z "$GEMINI_API_KEY" ] && [ -z "$GEMINI_API_KEYS" ]; then
-            echo "GEMINI_API_KEY / GEMINI_API_KEYS not set in GitHub Secrets, skipping embeddings."
-            exit 0
-          fi
-          LIMIT="${{ github.event.inputs.embed_limit || '100' }}"
-          python -u generate_embeddings_backfill.py --limit-videos "$LIMIT" --window-seconds 90
 
   # ═══════════════════════════════════════════════════════════
   #  JOB 2 (PARALLEL): Unabridged Book Polishing + QA Repair
