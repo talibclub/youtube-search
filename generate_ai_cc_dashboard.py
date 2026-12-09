@@ -673,10 +673,11 @@ def main():
                 'logger': _ydl_logger,  # Prevent yt-dlp stderr from corrupting Rich progress
                 'extractor_args': {'youtube': {'player_client': ['android', 'web']}}, # Fix 403 Forbidden
             }
-            if cookies_file:
-                ydl_opts['cookiefile'] = cookies_file
-            elif os.environ.get('YT_DLP_COOKIES_BROWSER'):
-                ydl_opts['cookiesfrombrowser'] = (os.environ.get('YT_DLP_COOKIES_BROWSER'), )
+            if not args.no_cookies:
+                if cookies_file:
+                    ydl_opts['cookiefile'] = cookies_file
+                elif os.environ.get('YT_DLP_COOKIES_BROWSER'):
+                    ydl_opts['cookiesfrombrowser'] = (os.environ.get('YT_DLP_COOKIES_BROWSER'), )
 
             # Check for existing audio file in different formats
             actual_audio_path = None
