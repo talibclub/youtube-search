@@ -137,11 +137,11 @@ def save_embeddings(client, video_id: str, rows: list[dict], embeddings: list[li
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Backfill free Gemini (1024-dim) embeddings for existing transcripts.")
-    parser.add_argument("--limit-videos", type=int, default=100, help="Maximum videos to process in this run.")
+    parser.add_argument("--limit-videos", type=int, default=45, help="Maximum videos to process in this run.")
     parser.add_argument("--embed-batch-size", type=int, default=25, help="Paragraphs per Gemini batchEmbedContents request.")
     parser.add_argument("--insert-batch-size", type=int, default=50, help="Embeddings per DB insert batch.")
-    parser.add_argument("--window-seconds", type=float, default=45.0, help="Seconds per semantic paragraph window.")
-    parser.add_argument("--sleep", type=float, default=0.7, help="Seconds to pause between Gemini calls.")
+    parser.add_argument("--window-seconds", type=float, default=60.0, help="Seconds per semantic paragraph window.")
+    parser.add_argument("--sleep", type=float, default=0.3, help="Seconds to pause between videos.")
     args = parser.parse_args()
 
     api_key = os.environ.get("GEMINI_API_KEY")
@@ -180,76 +180,49 @@ def main() -> None:
     failed = 0
     start_time = time.time()
 
-    # Suppress ALL loggers during progress to prevent stderr corruption
-    logging.disable(logging.CRITICAL)
+    # Keep warnings visible so rate-limit/quota logs are never hidden
+    logging.basicConfig(level=logging.WARNING, format="[%(levelname)s] %(message)s")
 
-    with Progress(
-        SpinnerColumn(),
-        TextColumn("[progress.description]{task.description}"),
-        BarColumn(),
-        TextColumn("[progress.percentage]{task.percentage:>3.0f}%"),
-        TimeRemainingColumn(),
-        console=console,
-        transient=False,
-        redirect_stdout=False,
-        redirect_stderr=False,
-    ) as progress:
-        
-        overall_task = progress.add_task("[bold cyan]Overall Progress", total=len(video_ids))
-        status_task = progress.add_task("[yellow]Initializing...[/yellow]", total=None)
-        
-        for index, video_id in enumerate(video_ids, start=1):
-            raw_rows = fetch_transcript_rows(client, video_id)
-            rows = group_rows_into_windows(raw_rows, window_seconds=args.window_seconds)
-            texts = [row["text"] or "" for row in rows]
+    daily_quota_hit = False
+    for index, video_id in enumerate(video_ids, start=1):
+        t_vid = time.time()
+        raw_rows = fetch_transcript_rows(client, video_id)
+        rows = group_rows_into_windows(raw_rows, window_seconds=args.window_seconds, max_chars=1400)
+        texts = [row["text"] or "" for row in rows]
+
+        if not texts:
+            continue
+
+        video_title = fetch_video_title(client, video_id)
+        short_title = video_title[:45] + "..." if len(video_title) > 45 else video_title
+
+        try:
+            embeddings = generate_embeddings_gemini(texts, api_key, task_type="RETRIEVAL_DOCUMENT")
+        except RuntimeError as qe:
+            if "GEMINI_DAILY_QUOTA_EXHAUSTED" in str(qe):
+                print(f"[{index}/{len(video_ids)}] Daily Gemini Embedding quota reached. Stopping cleanly so next run resumes.")
+                daily_quota_hit = True
+                break
             embeddings = []
-            
-            if not texts:
-                progress.update(overall_task, advance=1)
-                continue
 
-            video_title = fetch_video_title(client, video_id)
-            short_title = video_title[:40] + "..." if len(video_title) > 40 else video_title
-            progress.update(status_task, description=f"[yellow]🎬 {index}/{len(video_ids)}: {short_title} ({len(texts)} windows)[/yellow]")
-
-            is_success = True
-            for start in range(0, len(texts), args.embed_batch_size):
-                batch_texts = texts[start:start + args.embed_batch_size]
-                batch_embeddings = generate_embeddings_gemini(batch_texts, api_key, task_type="RETRIEVAL_DOCUMENT")
-                
-                if not batch_embeddings:
-                    progress.update(status_task, description=f"[red]❌ {video_id} Failed (Got {len(embeddings)}/{len(texts)})[/red]")
-                    is_success = False
-                    break
-                    
-                embeddings.extend(batch_embeddings)
-                done_pct = len(embeddings) * 100 // len(texts)
-                progress.update(status_task, description=f"[cyan]Embedding {short_title}... {done_pct}%[/cyan]")
-                time.sleep(args.sleep)
-
-            if len(embeddings) == len(rows):
-                progress.update(status_task, description=f"[green]💾 Saving {video_id}...[/green]")
-                try:
-                    save_embeddings(client, video_id, rows, embeddings, args.insert_batch_size)
-                    done.add(video_id)
-                    checkpoint["done_video_ids"] = sorted(done)
-                    checkpoint["last_video_id"] = video_id
-                    checkpoint["updated_at"] = time.time()
-                    save_checkpoint(checkpoint)
-                    success += 1
-                    progress.update(status_task, description=f"[bold green]✅ {video_id} Complete![/bold green]")
-                except Exception as save_err:
-                    failed += 1
-                    progress.update(status_task, description=f"[bold red]❌ {video_id} Save Err: {str(save_err)[:40]}[/bold red]")
-            else:
+        if len(embeddings) == len(rows):
+            try:
+                save_embeddings(client, video_id, rows, embeddings, args.insert_batch_size)
+                done.add(video_id)
+                checkpoint["done_video_ids"] = sorted(done)
+                checkpoint["last_video_id"] = video_id
+                checkpoint["updated_at"] = time.time()
+                save_checkpoint(checkpoint)
+                success += 1
+                print(f"[{index}/{len(video_ids)}] OK ({time.time()-t_vid:.1f}s) {video_id} ({len(rows)} windows) | {short_title}")
+            except Exception as save_err:
                 failed += 1
-                progress.update(status_task, description=f"[bold red]❌ {video_id} Failed (Got {len(embeddings)}/{len(rows)})[/bold red]")
+                print(f"[{index}/{len(video_ids)}] SAVE_ERR {video_id}: {str(save_err)[:100]}")
+        else:
+            failed += 1
+            print(f"[{index}/{len(video_ids)}] FAIL ({time.time()-t_vid:.1f}s) {video_id} (got {len(embeddings)}/{len(rows)}) | {short_title}")
 
-            progress.update(overall_task, advance=1)
-            time.sleep(1)
-
-    # Re-enable loggers after progress is done
-    logging.disable(logging.NOTSET)
+        time.sleep(args.sleep)
 
     # Final Summary
     total_time = time.time() - start_time

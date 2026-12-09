@@ -9,6 +9,7 @@ import subprocess
 import argparse
 import requests
 from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor
 from dotenv import load_dotenv
 
 import yt_dlp
@@ -621,11 +622,59 @@ def main():
     # Suppress ALL loggers during progress to prevent stderr corruption
     logging.disable(logging.CRITICAL)
 
+    # Helper for background audio prefetching (eliminates download wait between videos with zero API/DB contention)
+    def _download_audio_for_vid(vid_id: str):
+        for ext in ['.m4a', '.webm', '.ogg', '.opus', '.mp3', '.mp4', '.mkv']:
+            test_path = os.path.join(temp_audio_dir, f"{vid_id}{ext}")
+            if os.path.exists(test_path) and os.path.getsize(test_path) > 100 * 1024:
+                return test_path
+        out_base = os.path.join(temp_audio_dir, f"{vid_id}.%(ext)s")
+        opts = {
+            'format': '251/bestaudio[ext=webm]/bestaudio/best',
+            'outtmpl': out_base,
+            'quiet': True,
+            'no_warnings': True,
+            'js_runtimes': {'node': {}},
+            'rm_cachedir': True,
+            'logger': _SilentLogger(),
+            'extractor_args': {'youtube': {'player_client': ['android', 'web']}},
+        }
+        if not args.no_cookies:
+            for cname in ['cookies_new.txt', 'cookies.txt', 'youtube_cookies.txt']:
+                p1 = os.path.join(os.getcwd(), cname)
+                p2 = os.path.join(os.path.dirname(os.path.abspath(__file__)), cname)
+                if os.path.exists(p1):
+                    opts['cookiefile'] = p1
+                    break
+                elif os.path.exists(p2):
+                    opts['cookiefile'] = p2
+                    break
+            if 'cookiefile' not in opts and os.environ.get('YT_DLP_COOKIES_BROWSER'):
+                opts['cookiesfrombrowser'] = (os.environ.get('YT_DLP_COOKIES_BROWSER'), )
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            ydl.download([f"https://www.youtube.com/watch?v={vid_id}"])
+        for ext in ['.m4a', '.webm', '.ogg', '.opus', '.mp3', '.mp4', '.mkv']:
+            test_path = os.path.join(temp_audio_dir, f"{vid_id}{ext}")
+            if os.path.exists(test_path):
+                return test_path
+        raise FileNotFoundError("Could not locate downloaded audio file.")
+
+    prefetch_pool = ThreadPoolExecutor(max_workers=2)
+    prefetch_futures = {}
+    for preload_v in missing_videos[:2]:
+        prefetch_futures[preload_v["id"]] = prefetch_pool.submit(_download_audio_for_vid, preload_v["id"])
+
     with progress:
         main_task = progress.add_task("[bold cyan]Overall Progress[/bold cyan]", total=total)
         status_task = progress.add_task("[dim]Initializing...[/dim]", total=None)
 
         for i, video in enumerate(missing_videos, 1):
+            # Queue prefetch for 2 videos ahead so download runs in parallel with AI transcription
+            if i + 1 < total:
+                next_vid = missing_videos[i + 1]["id"]
+                if next_vid not in prefetch_futures:
+                    prefetch_futures[next_vid] = prefetch_pool.submit(_download_audio_for_vid, next_vid)
+
             vid = video["id"]
             title = video["title"]
             audio_path = os.path.join(temp_audio_dir, f"{vid}.m4a")
@@ -679,15 +728,23 @@ def main():
                 elif os.environ.get('YT_DLP_COOKIES_BROWSER'):
                     ydl_opts['cookiesfrombrowser'] = (os.environ.get('YT_DLP_COOKIES_BROWSER'), )
 
-            # Check for existing audio file in different formats
-            actual_audio_path = None
-            for ext in ['.m4a', '.webm', '.ogg', '.opus', '.mp3', '.mp4', '.mkv']:
-                test_path = os.path.join(temp_audio_dir, f"{vid}{ext}")
-                if os.path.exists(test_path) and os.path.getsize(test_path) > 100 * 1024:
-                    actual_audio_path = test_path
-                    break
-
+            # Check prefetched audio future first (already downloaded in background!)
             dl_ok = False
+            actual_audio_path = None
+            pf = prefetch_futures.pop(vid, None)
+            if pf is not None:
+                try:
+                    actual_audio_path = pf.result()
+                except Exception:
+                    actual_audio_path = None
+
+            if not actual_audio_path:
+                for ext in ['.m4a', '.webm', '.ogg', '.opus', '.mp3', '.mp4', '.mkv']:
+                    test_path = os.path.join(temp_audio_dir, f"{vid}{ext}")
+                    if os.path.exists(test_path) and os.path.getsize(test_path) > 100 * 1024:
+                        actual_audio_path = test_path
+                        break
+
             if actual_audio_path:
                 file_mb = os.path.getsize(actual_audio_path) / (1024 * 1024)
                 progress.update(status_task, description=f"[green]✅ Cached ({file_mb:.1f}MB)[/green]")
@@ -808,7 +865,8 @@ def main():
             # Brief pause between videos (respect API)
             time.sleep(2)
 
-    # Re-enable loggers after progress is done
+    # Shutdown prefetch pool & re-enable loggers after progress is done
+    prefetch_pool.shutdown(wait=False)
     logging.disable(logging.NOTSET)
 
     # ══════════════════════════════════════════════════════════

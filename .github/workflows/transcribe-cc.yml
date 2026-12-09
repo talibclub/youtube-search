@@ -11,9 +11,9 @@ on:
         required: false
         default: '60'
       embed_limit:
-        description: 'จำนวนคลิปที่สร้าง AI Vector Embeddings ต่อรอบด้วย Gemini ฟรี (แนะนำ 100-200)'
+        description: 'จำนวนคลิปที่สร้าง AI Vector Embeddings ต่อรอบด้วย Gemini ฟรี (แนะนำ 40-50)'
         required: false
-        default: '150'
+        default: '45'
       transcribe_limit:
         description: 'จำนวนคลิปที่ถอดเสียง CC บนคลาวด์ (ทำงานเฉพาะเมื่อมี YOUTUBE_COOKIES_B64)'
         required: false
@@ -112,7 +112,7 @@ jobs:
             echo "GEMINI_API_KEY not set in GitHub Secrets, skipping embeddings step."
             exit 0
           fi
-          LIMIT="${{ github.event.inputs.embed_limit || '150' }}"
+          LIMIT="${{ github.event.inputs.embed_limit || '45' }}"
           python -u generate_embeddings_backfill.py --limit-videos "$LIMIT"
 
       - name: Step 3 - Auto-Transcribe New & Missing CC Videos (Cloud fallback if cookies set)

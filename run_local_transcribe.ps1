@@ -7,7 +7,7 @@ $PythonExe = "C:\Users\hp\AppData\Local\Python\pythoncore-3.14-64\python.exe"
 $CacheDir = Join-Path $RepoDir "backend\cache"
 $LogFile = Join-Path $CacheDir "local_transcribe.log"
 $LockFile = Join-Path $CacheDir "local_transcribe.lock"
-$LimitPerRun = 30
+$LimitPerRun = 40
 
 New-Item -ItemType Directory -Force -Path $CacheDir | Out-Null
 
