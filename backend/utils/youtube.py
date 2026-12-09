@@ -128,6 +128,63 @@ def retry_with_backoff(retries: int = 3, backoff_in_seconds: float = 1.0):
 
 from backend.utils.db import DatabaseManager
 
+def generate_embeddings_gemini(
+    texts: List[str],
+    api_key: str,
+    task_type: str = "RETRIEVAL_DOCUMENT",
+) -> List[List[float]]:
+    """Generates 1024-dim embeddings for a batch of texts using free Google Gemini Embedding API (gemini-embedding-001)."""
+    if not api_key or not texts:
+        return []
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:batchEmbedContents?key={api_key}"
+    # Gemini batchEmbedContents: keep chunks at 25 paragraphs (~6-8K tokens) to stay smoothly under free-tier TPM
+    all_embeddings: List[List[float]] = []
+    chunk_size = 25
+    max_retries = 6
+
+    for start in range(0, len(texts), chunk_size):
+        batch = texts[start : start + chunk_size]
+        payload = {
+            "requests": [
+                {
+                    "model": "models/gemini-embedding-001",
+                    "content": {"parts": [{"text": (t or "").strip()[:2000] or " "}]},
+                    "taskType": task_type,
+                    "outputDimensionality": 1024,
+                }
+                for t in batch
+            ]
+        }
+
+        batch_ok = False
+        for attempt in range(max_retries):
+            try:
+                r = requests.post(url, json=payload, timeout=45)
+                if r.status_code == 200:
+                    res_data = r.json()
+                    embs = [e["values"] for e in res_data.get("embeddings", [])]
+                    if len(embs) == len(batch):
+                        all_embeddings.extend(embs)
+                        batch_ok = True
+                        break
+                elif r.status_code == 429 or r.status_code >= 500:
+                    wait_time = min(45, (2 ** attempt) * 3 + 2)
+                    logger.warning(f"Gemini Embedding HTTP {r.status_code}. Waiting {wait_time}s (retry {attempt+1}/{max_retries})...")
+                    time.sleep(wait_time)
+                else:
+                    logger.warning(f"Gemini Embedding failed ({r.status_code}): {r.text[:250]}")
+                    break
+            except Exception as e:
+                logger.error(f"Error calling Gemini Embedding (attempt {attempt+1}/{max_retries}): {e}")
+                time.sleep(3)
+
+        if not batch_ok:
+            return []
+
+    return all_embeddings
+
+
 def generate_embeddings_voyage(texts: List[str], api_key: str) -> List[List[float]]:
     """Generates embeddings for a batch of texts using Voyage API with automatic retry on 429."""
     if not api_key or not texts:
@@ -222,18 +279,18 @@ def save_transcript_to_sqlite(video_id: str, transcript: list, generate_embeddin
             queries.append(libsql_client.Statement(sql_transcripts, params_transcripts))
             queries.append(libsql_client.Statement(sql_fts, params_fts))
             
-        # Generate and save embeddings if Voyage API key and remote Turso are active
-        voyage_api_key = os.environ.get("VOYAGE_API_KEY")
+        # Generate and save embeddings if Gemini API key and remote Turso are active
+        gemini_api_key = os.environ.get("GEMINI_API_KEY")
         db_url = os.environ.get("TURSO_DATABASE_URL")
-        if generate_embeddings and voyage_api_key and db_url and "turso.io" in db_url:
+        if generate_embeddings and gemini_api_key and db_url and "turso.io" in db_url:
             try:
-                # Chunk transcript into batches of 128 to call Voyage batch embeddings
+                # Chunk transcript into batches of 80 to call Gemini batch embeddings
                 texts_to_embed = [line.get("text", "") for line in transcript]
                 embeddings = []
-                emb_batch_size = 128
+                emb_batch_size = 80
                 for j in range(0, len(texts_to_embed), emb_batch_size):
                     batch_texts = texts_to_embed[j:j+emb_batch_size]
-                    batch_embs = generate_embeddings_voyage(batch_texts, voyage_api_key)
+                    batch_embs = generate_embeddings_gemini(batch_texts, gemini_api_key, task_type="RETRIEVAL_DOCUMENT")
                     embeddings.extend(batch_embs)
                     
                 if len(embeddings) == len(transcript):

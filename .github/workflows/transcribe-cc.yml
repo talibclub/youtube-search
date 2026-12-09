@@ -11,9 +11,9 @@ on:
         required: false
         default: '60'
       embed_limit:
-        description: 'จำนวนคลิปที่สร้าง AI Vector Embeddings ต่อรอบ (แนะนำ 60-100)'
+        description: 'จำนวนคลิปที่สร้าง AI Vector Embeddings ต่อรอบด้วย Gemini ฟรี (แนะนำ 100-200)'
         required: false
-        default: '80'
+        default: '150'
       transcribe_limit:
         description: 'จำนวนคลิปที่ถอดเสียง CC บนคลาวด์ (ทำงานเฉพาะเมื่อมี YOUTUBE_COOKIES_B64)'
         required: false
@@ -102,17 +102,17 @@ jobs:
           LIMIT="${{ github.event.inputs.repair_limit || '60' }}"
           python -u clean_corrupted_transcripts.py --limit "$LIMIT"
 
-      - name: Step 2 - Auto-Generate AI Vector Embeddings (Voyage AI Semantic Search)
+      - name: Step 2 - Auto-Generate AI Vector Embeddings (Google Gemini Free Semantic Search)
         env:
-          VOYAGE_API_KEY: ${{ secrets.VOYAGE_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
         run: |
-          if [ -z "$VOYAGE_API_KEY" ]; then
-            echo "VOYAGE_API_KEY not set in GitHub Secrets, skipping embeddings step."
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo "GEMINI_API_KEY not set in GitHub Secrets, skipping embeddings step."
             exit 0
           fi
-          LIMIT="${{ github.event.inputs.embed_limit || '80' }}"
+          LIMIT="${{ github.event.inputs.embed_limit || '150' }}"
           python -u generate_embeddings_backfill.py --limit-videos "$LIMIT"
 
       - name: Step 3 - Auto-Transcribe New & Missing CC Videos (Cloud fallback if cookies set)

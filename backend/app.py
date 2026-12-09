@@ -306,12 +306,12 @@ def search():
         # 2. Vector semantic search (always run in AI mode when FTS has < 8 hits to catch phonetic CC typos!)
         ai_vec = []
         db_url = os.environ.get("TURSO_DATABASE_URL")
-        voyage_key = os.environ.get("VOYAGE_API_KEY")
-        if voyage_key and db_url and "turso.io" in db_url and len(ai_fts) < 8:
+        gemini_key = Config.GEMINI_API_KEY
+        if gemini_key and db_url and "turso.io" in db_url and len(ai_fts) < 8:
             try:
-                from backend.utils.youtube import generate_embeddings_voyage
+                from backend.utils.youtube import generate_embeddings_gemini
                 semantic_query = f"{query} {' '.join(resolved_terms[:3])}".strip()
-                query_embs = generate_embeddings_voyage([semantic_query], voyage_key)
+                query_embs = generate_embeddings_gemini([semantic_query], gemini_key, task_type="RETRIEVAL_QUERY")
                 if query_embs:
                     ai_vec = search_vector(query_embs[0], limit=12, video_ids=speaker_vid_ids or vid_filter)
                     if speaker_vid_ids and len(ai_vec) < 3:
@@ -420,11 +420,11 @@ def search():
     # Step 3: Try semantic search ONLY in smart mode when FTS returned 0 results
     vector_results = []
     db_url = os.environ.get("TURSO_DATABASE_URL")
-    voyage_key = os.environ.get("VOYAGE_API_KEY")
-    if mode == "smart" and voyage_key and db_url and "turso.io" in db_url and not primary_results and not synonym_results:
+    gemini_key = Config.GEMINI_API_KEY
+    if mode == "smart" and gemini_key and db_url and "turso.io" in db_url and not primary_results and not synonym_results:
         try:
-            from backend.utils.youtube import generate_embeddings_voyage
-            query_embs = generate_embeddings_voyage([query], voyage_key)
+            from backend.utils.youtube import generate_embeddings_gemini
+            query_embs = generate_embeddings_gemini([query], gemini_key, task_type="RETRIEVAL_QUERY")
             if query_embs:
                 vector_results = search_vector(query_embs[0], limit=15, video_ids=vid_filter)
         except Exception as ve:
@@ -984,13 +984,13 @@ def chat():
                 
                 # 2. Vector Search (Semantic) — ALWAYS run when configured so vague/conceptual questions find the right clip
                 vector_results = []
-                voyage_key = os.environ.get("VOYAGE_API_KEY")
+                gemini_key = Config.GEMINI_API_KEY
                 db_url = os.environ.get("TURSO_DATABASE_URL")
-                if voyage_key and db_url and "turso.io" in db_url:
+                if gemini_key and db_url and "turso.io" in db_url:
                     try:
-                        from backend.utils.youtube import generate_embeddings_voyage
+                        from backend.utils.youtube import generate_embeddings_gemini
                         from backend.utils.search_db import search_vector
-                        query_embs = generate_embeddings_voyage([last_message], voyage_key)
+                        query_embs = generate_embeddings_gemini([last_message], gemini_key, task_type="RETRIEVAL_QUERY")
                         if query_embs:
                             raw_vec = search_vector(query_embs[0], limit=6)
                             # Keep only reasonably relevant semantic matches (cosine similarity >= 65%)

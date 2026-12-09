@@ -19,7 +19,7 @@ if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"):
 
 from backend.config import Config
 from backend.utils.search_db import ensure_tables, get_db_client
-from backend.utils.youtube import generate_embeddings_voyage
+from backend.utils.youtube import generate_embeddings_gemini
 
 import logging
 
@@ -62,6 +62,34 @@ def fetch_transcript_rows(client, video_id: str) -> list[dict]:
     return [{"start": row[0], "text": row[1]} for row in rs.rows]
 
 
+def group_rows_into_windows(rows: list[dict], window_seconds: float = 45.0, max_chars: int = 1200) -> list[dict]:
+    """Group short subtitle lines into ~45s semantic paragraphs while keeping anchor start_time for DB JOIN."""
+    if not rows:
+        return []
+    grouped = []
+    cur_start = rows[0]["start"]
+    cur_texts = []
+    cur_len = 0
+    for r in rows:
+        t = (r.get("text") or "").strip()
+        if not t:
+            continue
+        st = r["start"]
+        if cur_texts and ((st - cur_start) >= window_seconds or (cur_len + len(t)) > max_chars):
+            grouped.append({"start": cur_start, "text": " ".join(cur_texts)})
+            cur_start = st
+            cur_texts = [t]
+            cur_len = len(t)
+        else:
+            if not cur_texts:
+                cur_start = st
+            cur_texts.append(t)
+            cur_len += len(t) + 1
+    if cur_texts:
+        grouped.append({"start": cur_start, "text": " ".join(cur_texts)})
+    return grouped
+
+
 # Global title map for fast lookups
 _title_map = None
 
@@ -96,7 +124,7 @@ def save_embeddings(client, video_id: str, rows: list[dict], embeddings: list[li
         params = []
 
         for row, embedding in zip(chunk, chunk_embeddings):
-            placeholders.append("(?, ?, vector(?))")
+            placeholders.append("(?, ?, vector32(?))")
             params.extend([video_id, row["start"], json.dumps(embedding)])
 
         if placeholders:
@@ -108,24 +136,25 @@ def save_embeddings(client, video_id: str, rows: list[dict], embeddings: list[li
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Backfill Voyage embeddings for existing transcripts.")
-    parser.add_argument("--limit-videos", type=int, default=25, help="Maximum videos to process in this run.")
-    parser.add_argument("--embed-batch-size", type=int, default=128, help="Texts per Voyage embedding request.")
+    parser = argparse.ArgumentParser(description="Backfill free Gemini (1024-dim) embeddings for existing transcripts.")
+    parser.add_argument("--limit-videos", type=int, default=100, help="Maximum videos to process in this run.")
+    parser.add_argument("--embed-batch-size", type=int, default=25, help="Paragraphs per Gemini batchEmbedContents request.")
     parser.add_argument("--insert-batch-size", type=int, default=50, help="Embeddings per DB insert batch.")
-    parser.add_argument("--sleep", type=float, default=0.5, help="Seconds to pause between Voyage calls.")
+    parser.add_argument("--window-seconds", type=float, default=45.0, help="Seconds per semantic paragraph window.")
+    parser.add_argument("--sleep", type=float, default=0.7, help="Seconds to pause between Gemini calls.")
     args = parser.parse_args()
 
-    api_key = os.environ.get("VOYAGE_API_KEY")
+    api_key = os.environ.get("GEMINI_API_KEY")
     db_url = os.environ.get("TURSO_DATABASE_URL")
     if not api_key:
-        console.print("[bold red]❌ VOYAGE_API_KEY is missing in .env[/bold red]")
+        console.print("[bold red]❌ GEMINI_API_KEY is missing in .env[/bold red]")
         sys.exit(1)
     if not db_url or "turso.io" not in db_url:
         console.print("[bold red]❌ TURSO_DATABASE_URL must point to Turso for vector embeddings.[/bold red]")
         sys.exit(1)
 
-    console.print(Panel("[bold cyan]🚀 Assabiqoon Semantic Embeddings (Voyage AI)[/bold cyan]\n"
-                        "[dim]Processing video transcripts to generate vector embeddings...[/dim]", 
+    console.print(Panel("[bold cyan]🚀 Assabiqoon Semantic Embeddings (Google Gemini - Free 1024-dim)[/bold cyan]\n"
+                        "[dim]Grouping transcripts into ~45s semantic paragraphs and generating vector embeddings...[/dim]",
                         border_style="cyan"))
 
     client = get_db_client()
@@ -170,7 +199,8 @@ def main() -> None:
         status_task = progress.add_task("[yellow]Initializing...[/yellow]", total=None)
         
         for index, video_id in enumerate(video_ids, start=1):
-            rows = fetch_transcript_rows(client, video_id)
+            raw_rows = fetch_transcript_rows(client, video_id)
+            rows = group_rows_into_windows(raw_rows, window_seconds=args.window_seconds)
             texts = [row["text"] or "" for row in rows]
             embeddings = []
             
@@ -180,12 +210,12 @@ def main() -> None:
 
             video_title = fetch_video_title(client, video_id)
             short_title = video_title[:40] + "..." if len(video_title) > 40 else video_title
-            progress.update(status_task, description=f"[yellow]🎬 {index}/{len(video_ids)}: {short_title} ({len(texts)} chunks)[/yellow]")
+            progress.update(status_task, description=f"[yellow]🎬 {index}/{len(video_ids)}: {short_title} ({len(texts)} windows)[/yellow]")
 
             is_success = True
             for start in range(0, len(texts), args.embed_batch_size):
                 batch_texts = texts[start:start + args.embed_batch_size]
-                batch_embeddings = generate_embeddings_voyage(batch_texts, api_key)
+                batch_embeddings = generate_embeddings_gemini(batch_texts, api_key, task_type="RETRIEVAL_DOCUMENT")
                 
                 if not batch_embeddings:
                     progress.update(status_task, description=f"[red]❌ {video_id} Failed (Got {len(embeddings)}/{len(texts)})[/red]")
@@ -199,16 +229,18 @@ def main() -> None:
 
             if len(embeddings) == len(rows):
                 progress.update(status_task, description=f"[green]💾 Saving {video_id}...[/green]")
-                save_embeddings(client, video_id, rows, embeddings, args.insert_batch_size)
-                
-                done.add(video_id)
-                checkpoint["done_video_ids"] = sorted(done)
-                checkpoint["last_video_id"] = video_id
-                checkpoint["updated_at"] = time.time()
-                save_checkpoint(checkpoint)
-                
-                success += 1
-                progress.update(status_task, description=f"[bold green]✅ {video_id} Complete![/bold green]")
+                try:
+                    save_embeddings(client, video_id, rows, embeddings, args.insert_batch_size)
+                    done.add(video_id)
+                    checkpoint["done_video_ids"] = sorted(done)
+                    checkpoint["last_video_id"] = video_id
+                    checkpoint["updated_at"] = time.time()
+                    save_checkpoint(checkpoint)
+                    success += 1
+                    progress.update(status_task, description=f"[bold green]✅ {video_id} Complete![/bold green]")
+                except Exception as save_err:
+                    failed += 1
+                    progress.update(status_task, description=f"[bold red]❌ {video_id} Save Err: {str(save_err)[:40]}[/bold red]")
             else:
                 failed += 1
                 progress.update(status_task, description=f"[bold red]❌ {video_id} Failed (Got {len(embeddings)}/{len(rows)})[/bold red]")
@@ -232,7 +264,6 @@ def main() -> None:
     summary.add_row("⏱️ Total Time", f"{minutes}m {seconds}s")
     console.print("\n")
     console.print(summary)
-    
     client.close()
 
 if __name__ == "__main__":
