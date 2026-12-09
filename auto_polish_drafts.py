@@ -21,21 +21,7 @@ from backend.utils.search_db import (
     fetch_full_transcript,
     save_book_draft,
 )
-from backend.utils.llm import generate_completion
-
-
-BOOK_POLISH_AND_QA_PROMPT = """คุณคือบรรณาธิการหนังสือและผู้ตรวจความถูกต้องด้านอิสลามศึกษามืออาชีพ
-หน้าที่ของคุณมี 2 อย่างในคราวเดียว:
-1. ตรวจสอบความถูกต้องของข้อความถอดเสียง (CC) จากการบรรยายศาสนาอิสลามภาษาไทย-อาหรับ และแก้ไขคำที่ระบบถอดเสียงเพี้ยน (เช่น ชื่อท่านนบี, ชื่อเศาะฮาบะฮ์, คำศัพท์ฟิกฮ์/อะกีดะฮ์ เช่น อัลลอฮ์, เราะซูล, ซุนนะฮ์, หะดีษ, เตาฮีด, บิดอะฮ์, มุซัยลิมะฮ์ ฯลฯ) ให้ถูกต้องตามบริบทและหลักวิชาการ
-2. เรียบเรียงเป็นต้นฉบับหนังสือภาษาไทยที่สละสลวย เป็นระบบ และพร้อมนำไปจัดเล่มหรือให้ผู้ดูแลตรวจคำขั้นสุดท้าย
-
-แนวทางการเรียบเรียง:
-- ตั้งชื่อบท (# ชื่อบท) และแบ่งหัวข้อย่อย (## หัวข้อย่อย) ตามลำดับเนื้อหา
-- แปลงภาษาพูดเป็นภาษาเขียนที่สุภาพ อ่านลื่นไหล ตัดคำสร้อย/คำซ้ำ แต่คงความหมายและหลักฐานศาสนาครบถ้วน 100%
-- หากมีการยกอายะฮ์อัลกุรอาน หะดีษ หรือคำกล่าวอุลามาอ์ ให้จัดวางให้อ่านเด่นชัด (ใช้ > หรือย่อหน้าแยก)
-- ปิดท้ายด้วยหัวข้อ '## สรุปประเด็นสำคัญ' 3-5 ข้อ
-- ปิดท้ายสุดด้วยหัวข้อ '## หมายเหตุการตรวจคำ (AI QA)' ระบุสั้นๆ 1-3 บรรทัดว่าต้นฉบับเสียงชัดเจนดี หรือมีจุด/คำไหนที่ CC เดิมเพี้ยนมากและควรให้คนช่วยเช็กซ้ำ (ถ้าชัดดีทั้งหมดให้ระบุว่า "ต้นฉบับชัดเจน ผ่านเกณฑ์พร้อมจัดเล่ม")
-ห้ามแต่งเติมหลักการศาสนาที่ไม่มีในเนื้อหาบรรยายเด็ดขาด"""
+from backend.utils.book_formatter import format_full_book_draft
 
 
 def process_one_video(vid: str, title: str):
@@ -51,16 +37,14 @@ def process_one_video(vid: str, title: str):
         )
         if len(full_text) < 100:
             return (vid, "skipped", f"too short ({len(full_text)} chars)", time.time() - t0)
-        if len(full_text) > 45000:
-            full_text = full_text[:45000]
 
-        draft = generate_completion(
-            [
-                {"role": "system", "content": BOOK_POLISH_AND_QA_PROMPT},
-                {"role": "user", "content": f"ชื่อคลิป: {title}\n\nข้อความถอดเสียงต้นฉบับ:\n{full_text}"},
-            ],
-            temperature=0.2,
-            stream=False,
+        # Rewrite the ENTIRE transcript chunk-by-chunk (no truncation, no summarizing)
+        draft = format_full_book_draft(
+            title=title,
+            full_text=full_text,
+            style="book",
+            chunk_chars=6500,
+            max_chunk_workers=3,
         )
 
         if not draft or len(draft.strip()) < 80:
@@ -79,7 +63,7 @@ def main():
     parser = argparse.ArgumentParser(description="Parallel auto-polish & QA-verify transcripts into book drafts.")
     parser.add_argument("--channel", default="@AssabiqoonPublisher")
     parser.add_argument("--limit", type=int, default=40, help="Max videos to polish per run (0 = unlimited)")
-    parser.add_argument("--workers", type=int, default=4, help="Number of parallel workers (default: 4)")
+    parser.add_argument("--workers", type=int, default=2, help="Number of parallel video workers (default: 2)")
     args = parser.parse_args()
 
     print(f"[auto_polish] Checking channel {args.channel} (workers={args.workers})...")

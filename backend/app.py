@@ -647,40 +647,14 @@ def format_book_draft():
 
         full_text = " ".join([(line.get("text") or "").strip() for line in transcript if (line.get("text") or "").strip()])
         truncated = False
-        if len(full_text) > 45000:
-            full_text = full_text[:45000]
-            truncated = True
-
-        if style == "clean_transcript":
-            sys_prompt = (
-                "คุณคือบรรณาธิการถอดเทปมืออาชีพด้านอิสลามศึกษา "
-                "หน้าที่ของคุณคือเกลาซับไตเติ้ลภาษาพูดให้เป็นข้อความถอดเทปที่อ่านง่าย "
-                "แก้คำสะกดเพี้ยนจากระบบถอดเสียงอัตโนมัติ (โดยเฉพาะคำศัพท์อิสลาม/อาหรับ เช่น อัลลอฮ์, เราะซูล, ซุนนะฮ์, หะดีษ, เตาฮีด, อะกีดะฮ์, บิดอะฮ์) "
-                "ตัดคำฟุ่มเฟือยที่ไม่จำเป็น (เช่น เออ, อ่ะ, นะครับซ้ำๆ) จัดแบ่งย่อหน้าให้ชัดเจน "
-                "โดยคงเนื้อหาและน้ำเสียงการบรรยายเดิมของอาจารย์ไว้ครบถ้วน ห้ามแต่งเติมเนื้อหาใหม่"
-            )
-        else:
-            sys_prompt = (
-                "คุณคือบรรณาธิการหนังสือด้านอิสลามศึกษามืออาชีพ "
-                "หน้าที่ของคุณคือเรียบเรียงข้อความถอดเสียงบรรยาย (CC) ให้เป็นต้นฉบับหนังสือภาษาไทยที่สละสลวย เป็นระบบ และพร้อมนำไปจัดเล่มต่อ\n"
-                "แนวทางการเรียบเรียง:\n"
-                "1. ตั้งชื่อบท (# ชื่อบท) และแบ่งหัวข้อย่อย (## หัวข้อย่อย) ตามลำดับประเด็นที่บรรยายอย่างเป็นธรรมชาติ\n"
-                "2. แปลงภาษาพูดเป็นภาษาเขียนที่สุภาพ อ่านลื่นไหล ตัดคำสร้อย/คำซ้ำ แต่คงความหมายและหลักฐานทางศาสนาครบถ้วน 100%\n"
-                "3. แก้ไขคำศัพท์อิสลาม/ภาษาอาหรับที่ระบบ CC อาจถอดเสียงเพี้ยนให้สะกดถูกต้องตามหลักวิชาการ (เช่น อัลลอฮ์, ซุนนะฮ์, หะดีษ, เตาฮีด, บิดอะฮ์)\n"
-                "4. หากมีการยกอายะฮ์อัลกุรอาน หะดีษ หรือคำกล่าวของอุลามาอ์ ให้จัดวางให้อ่านเด่นชัด (ใช้ > หรือย่อหน้าแยก)\n"
-                "5. ปิดท้ายด้วยหัวข้อ '## สรุปประเด็นสำคัญ' สั้นๆ 3-5 ข้อ\n"
-                "ห้ามแต่งเติมหลักการศาสนาที่ไม่มีในเนื้อหาบรรยายเด็ดขาด"
-            )
-
-        user_prompt = (
-            f"ชื่อคลิป: {video_title or video_id}\n\n"
-            f"ข้อความถอดเสียงต้นฉบับ:\n{full_text}"
-        )
-
-        from backend.utils.llm import generate_completion
-        draft = generate_completion(
-            [{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_prompt}],
-            temperature=0.25,
+        # Full-length unabridged chunk-by-chunk book formatting (no 45,000-char truncation, no summarizing)
+        from backend.utils.book_formatter import format_full_book_draft
+        draft = format_full_book_draft(
+            title=video_title or video_id,
+            full_text=full_text,
+            style=style,
+            chunk_chars=6500,
+            max_chunk_workers=4,
         )
 
         # Save to Turso DB so next open is instant
@@ -691,7 +665,7 @@ def format_book_draft():
             "style": style,
             "status": "draft",
             "cached": False,
-            "truncated": truncated,
+            "truncated": False,
             "draft": draft,
         }), 200
     except Exception as e:
