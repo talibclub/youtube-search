@@ -7,13 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       repair_limit:
-        description: 'จำนวนคลิปที่ซ่อมคำเพี้ยนในสคริปต์เพื่อความแม่นยำการค้นหา (แนะนำ 50-80)'
+        description: 'จำนวนคลิปที่ซ่อมคำเพี้ยนในสคริปต์ (รันหลังสร้าง Vector เพื่อไม่ให้ขวางคิว, แนะนำ 15)'
+        required: false
+        default: '15'
+      embed_limit:
+        description: 'จำนวนคลิปที่สร้าง AI Vector Embeddings ต่อรอบด้วย Gemini ฟรี (รันเป็นอันดับแรก, แนะนำ 60)'
         required: false
         default: '60'
-      embed_limit:
-        description: 'จำนวนคลิปที่สร้าง AI Vector Embeddings ต่อรอบด้วย Gemini ฟรี (แนะนำ 40-50)'
-        required: false
-        default: '45'
       transcribe_limit:
         description: 'จำนวนคลิปที่ถอดเสียง CC บนคลาวด์ (ทำงานเฉพาะเมื่อมี YOUTUBE_COOKIES_B64)'
         required: false
@@ -93,16 +93,7 @@ jobs:
             git push
           fi
 
-      - name: Step 1 - Auto-Repair Corrupted Whisper Transcripts (Search Accuracy First)
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
-          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
-        run: |
-          LIMIT="${{ github.event.inputs.repair_limit || '60' }}"
-          python -u clean_corrupted_transcripts.py --limit "$LIMIT"
-
-      - name: Step 2 - Auto-Generate AI Vector Embeddings (Google Gemini Free Semantic Search)
+      - name: Step 1 - Auto-Generate AI Vector Embeddings (Google Gemini Free Semantic Search - Priority 1)
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
@@ -115,6 +106,15 @@ jobs:
           fi
           LIMIT="${{ github.event.inputs.embed_limit || '60' }}"
           python -u generate_embeddings_backfill.py --limit-videos "$LIMIT"
+
+      - name: Step 2 - Auto-Repair Corrupted Whisper Transcripts (Fast Batch)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: |
+          LIMIT="${{ github.event.inputs.repair_limit || '15' }}"
+          python -u clean_corrupted_transcripts.py --limit "$LIMIT"
 
       - name: Step 3 - Auto-Transcribe New & Missing CC Videos (Cloud fallback if cookies set)
         env:

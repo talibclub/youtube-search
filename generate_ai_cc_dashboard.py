@@ -269,7 +269,7 @@ def transcribe_with_groq_direct(send_path, groq_api_key, progress=None, task_id=
     return transcript
 
 
-def proofread_transcript_with_gemini(transcript, gemini_client, progress=None, task_id=None, batch_size=80):
+def proofread_transcript_with_gemini(transcript, gemini_client, progress=None, task_id=None, batch_size=140):
     """Post-process raw Whisper Thai+Arabic transcript using Gemini to fix hallucinations,
     stray Arabic/Latin characters glued into Thai words, and repeated-character glitches
     while strictly preserving exact segment indices and timestamps.
@@ -278,15 +278,12 @@ def proofread_transcript_with_gemini(transcript, gemini_client, progress=None, t
         return transcript
 
     cleaned = [dict(seg) for seg in transcript]
-    proofread_models = ["gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-3.8-flash", "gemini-flash-latest"]
+    proofread_models = ["gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-2.5-flash"]
     total_batches = (len(cleaned) + batch_size - 1) // batch_size
 
-    for b_idx in range(total_batches):
+    def _proofread_batch(b_idx: int):
         start_i = b_idx * batch_size
         end_i = min(start_i + batch_size, len(cleaned))
-        if progress and task_id is not None:
-            progress.update(task_id, description=f"[cyan]✨ Proofread {b_idx+1}/{total_batches}...[/cyan]")
-
         lines = [f"[{i}] {cleaned[i]['text']}" for i in range(start_i, end_i)]
         prompt = (
             "คุณคือผู้เชี่ยวชาญตรวจแก้คำบรรยาย (Subtitle Proofreader) ภาษาไทยสำหรับคลิปบรรยายศาสนาอิสลาม\n"
@@ -315,16 +312,25 @@ def proofread_transcript_with_gemini(transcript, gemini_client, progress=None, t
             except Exception:
                 continue
 
-        if not resp_text:
-            continue
+        updates = []
+        if resp_text:
+            for raw_line in resp_text.splitlines():
+                m = re.match(r"^\s*\[(\d+)\]\s*(.+?)\s*$", raw_line)
+                if m:
+                    idx = int(m.group(1))
+                    new_text = m.group(2).strip()
+                    if start_i <= idx < end_i and new_text:
+                        updates.append((idx, new_text))
+        return updates
 
-        for raw_line in resp_text.splitlines():
-            m = re.match(r"^\s*\[(\d+)\]\s*(.+?)\s*$", raw_line)
-            if m:
-                idx = int(m.group(1))
-                new_text = m.group(2).strip()
-                if start_i <= idx < end_i and new_text:
-                    cleaned[idx]["text"] = new_text
+    done_batches = 0
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for updates in pool.map(_proofread_batch, range(total_batches)):
+            for idx, new_text in updates:
+                cleaned[idx]["text"] = new_text
+            done_batches += 1
+            if progress and task_id is not None:
+                progress.update(task_id, description=f"[cyan]✨ Proofread {done_batches}/{total_batches}...[/cyan]")
 
     return cleaned
 
