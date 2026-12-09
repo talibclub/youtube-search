@@ -111,3 +111,7 @@ backend/cache/embedding_backfill_checkpoint.json
 backend/cache/transcription_quality_report.json
 
 cookies_new.bak
+
+# Local auto-transcribe runtime files
+backend/cache/local_transcribe.lock
+backend/cache/local_transcribe.log*

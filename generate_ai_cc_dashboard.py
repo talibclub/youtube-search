@@ -554,6 +554,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--channel", default="@AssabiqoonPublisher")
     parser.add_argument("--limit", type=int, default=0)
+    parser.add_argument("--no-cookies", action="store_true", help="Ignore local cookies.txt (recommended for residential/home IP)")
     args = parser.parse_args()
 
     groq_api_key = os.environ.get("GROQ_API_KEY")
@@ -646,17 +647,18 @@ def main():
                     except:
                         pass
 
-            # Search for available cookies file
+            # Search for available cookies file (unless --no-cookies is set)
             cookies_file = None
-            for name in ['cookies_new.txt', 'cookies.txt', 'youtube_cookies.txt']:
-                path_cwd = os.path.join(os.getcwd(), name)
-                path_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
-                if os.path.exists(path_cwd):
-                    cookies_file = path_cwd
-                    break
-                elif os.path.exists(path_script):
-                    cookies_file = path_script
-                    break
+            if not args.no_cookies:
+                for name in ['cookies_new.txt', 'cookies.txt', 'youtube_cookies.txt']:
+                    path_cwd = os.path.join(os.getcwd(), name)
+                    path_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
+                    if os.path.exists(path_cwd):
+                        cookies_file = path_cwd
+                        break
+                    elif os.path.exists(path_script):
+                        cookies_file = path_script
+                        break
 
             # Choose best audio format (webm typically works even when m4a gets 403)
             _ydl_logger = _SilentLogger()

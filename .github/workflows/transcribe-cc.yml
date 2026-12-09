@@ -6,18 +6,22 @@ on:
     - cron: '0 */2 * * *'
   workflow_dispatch:
     inputs:
+      repair_limit:
+        description: 'จำนวนคลิปที่ซ่อมคำเพี้ยนในสคริปต์เพื่อความแม่นยำการค้นหา (แนะนำ 50-80)'
+        required: false
+        default: '60'
+      embed_limit:
+        description: 'จำนวนคลิปที่สร้าง AI Vector Embeddings ต่อรอบ (แนะนำ 60-100)'
+        required: false
+        default: '80'
       transcribe_limit:
-        description: 'จำนวนคลิปที่ถอดเสียง CC ต่อรอบ (แนะนำ 30-50)'
+        description: 'จำนวนคลิปที่ถอดเสียง CC บนคลาวด์ (ทำงานเฉพาะเมื่อมี YOUTUBE_COOKIES_B64)'
         required: false
         default: '40'
       polish_limit:
-        description: 'จำนวนคลิปที่เกลาภาษา+ตรวจคำทำหนังสือต่อรอบ (แนะนำ 40-60)'
+        description: 'จำนวนคลิปที่เกลาภาษาทำหนังสือ (รันเป็นขั้นตอนสุดท้าย)'
         required: false
-        default: '50'
-      embed_limit:
-        description: 'จำนวนคลิปที่สร้าง AI Vector Embeddings ต่อรอบ (แนะนำ 40-60)'
-        required: false
-        default: '60'
+        default: '30'
 
 jobs:
   transcribe-and-polish:
@@ -85,37 +89,16 @@ jobs:
             git push
           fi
 
-      - name: Step 1 - Auto-Transcribe New & Missing CC Videos
-        env:
-          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
-          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
-          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
-        run: |
-          LIMIT="${{ github.event.inputs.transcribe_limit || '40' }}"
-          python -u generate_ai_cc_dashboard.py --limit "$LIMIT"
-
-      - name: Step 2 - Parallel AI QA Check & Book-Draft Polishing
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
-          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
-          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
-        run: |
-          LIMIT="${{ github.event.inputs.polish_limit || '50' }}"
-          python -u auto_polish_drafts.py --limit "$LIMIT" --workers 4
-
-      - name: Step 3 - Auto-Repair Corrupted Whisper Transcripts (30 per run)
+      - name: Step 1 - Auto-Repair Corrupted Whisper Transcripts (Search Accuracy First)
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
         run: |
-          python -u clean_corrupted_transcripts.py --limit 30
+          LIMIT="${{ github.event.inputs.repair_limit || '60' }}"
+          python -u clean_corrupted_transcripts.py --limit "$LIMIT"
 
-      - name: Step 4 - Auto-Generate AI Vector Embeddings (Voyage AI)
+      - name: Step 2 - Auto-Generate AI Vector Embeddings (Voyage AI Semantic Search)
         env:
           VOYAGE_API_KEY: ${{ secrets.VOYAGE_API_KEY }}
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
@@ -125,5 +108,32 @@ jobs:
             echo "VOYAGE_API_KEY not set in GitHub Secrets, skipping embeddings step."
             exit 0
           fi
-          LIMIT="${{ github.event.inputs.embed_limit || '60' }}"
+          LIMIT="${{ github.event.inputs.embed_limit || '80' }}"
           python -u generate_embeddings_backfill.py --limit-videos "$LIMIT"
+
+      - name: Step 3 - Auto-Transcribe New & Missing CC Videos (Cloud fallback if cookies set)
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+          YOUTUBE_COOKIES_B64: ${{ secrets.YOUTUBE_COOKIES_B64 }}
+        run: |
+          if [ -z "$YOUTUBE_COOKIES_B64" ]; then
+            echo "No YOUTUBE_COOKIES_B64 in Secrets (local PC handles transcription). Skipping cloud transcribe."
+            exit 0
+          fi
+          LIMIT="${{ github.event.inputs.transcribe_limit || '40' }}"
+          python -u generate_ai_cc_dashboard.py --limit "$LIMIT"
+
+      - name: Step 4 - Parallel AI QA Check & Book-Draft Polishing (Lowest Priority / Last)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+        run: |
+          LIMIT="${{ github.event.inputs.polish_limit || '30' }}"
+          python -u auto_polish_drafts.py --limit "$LIMIT" --workers 4
