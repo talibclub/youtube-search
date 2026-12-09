@@ -2,8 +2,8 @@ name: Cloud Auto-Transcribe & Book Polish
 
 on:
   schedule:
-    # รันอัตโนมัติทุกๆ 1 ชั่วโมงบนคลาวด์ (ทำงานต่อเนื่องแม้ปิดคอมพิวเตอร์)
-    - cron: '0 * * * *'
+    # รันอัตโนมัติทุกๆ 1 ชั่วโมงที่นาที :17 (หลีกเลี่ยงนาที :00 ที่คนทั่วโลกตั้ง cron ชนกัน)
+    - cron: '17 * * * *'
   workflow_dispatch:
     inputs:
       repair_limit:
