@@ -115,3 +115,5 @@ cookies_new.bak
 # Local auto-transcribe runtime files
 backend/cache/local_transcribe.lock
 backend/cache/local_transcribe.log*
+backend/cache/home_laptop.lock
+backend/cache/home_laptop.log*

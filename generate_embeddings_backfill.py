@@ -145,6 +145,7 @@ def main() -> None:
     parser.add_argument("--insert-batch-size", type=int, default=50, help="Embeddings per DB insert batch.")
     parser.add_argument("--window-seconds", type=float, default=60.0, help="Seconds per semantic paragraph window.")
     parser.add_argument("--sleep", type=float, default=0.3, help="Seconds to pause between videos.")
+    parser.add_argument("--reverse", action="store_true", help="Process videos in reverse order so 2 machines never collide.")
     args = parser.parse_args()
 
     raw_multi = os.environ.get("GEMINI_API_KEYS", "")
@@ -176,6 +177,8 @@ def main() -> None:
         pass
 
     video_ids = [vid for vid in fetch_video_ids(client, args.limit_videos * 2) if vid not in done]
+    if args.reverse:
+        video_ids = list(reversed(video_ids))
     video_ids = video_ids[:args.limit_videos]
 
     if not video_ids:

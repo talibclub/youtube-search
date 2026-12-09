@@ -556,6 +556,7 @@ def main():
     parser.add_argument("--channel", default="@AssabiqoonPublisher")
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--no-cookies", action="store_true", help="Ignore local cookies.txt (recommended for residential/home IP)")
+    parser.add_argument("--reverse", action="store_true", help="Process videos in reverse order (oldest first) so 2 machines never collide")
     args = parser.parse_args()
 
     groq_api_key = os.environ.get("GROQ_API_KEY")
@@ -589,6 +590,8 @@ def main():
     # ── Fetch videos ──
     with console.status("[cyan]📡 Fetching video list from YouTube...[/cyan]"):
         missing_videos = get_missing_videos(args.channel)
+        if args.reverse:
+            missing_videos = list(reversed(missing_videos))
         if args.limit > 0:
             missing_videos = missing_videos[:args.limit]
 
