@@ -6,7 +6,8 @@ from openai import OpenAI
 
 logger = logging.getLogger(__name__)
 
-_gemini_client = None
+_gemini_clients = {}
+_gemini_key_cursor = 0
 _openrouter_client = None
 
 GEMINI_MODELS = [
@@ -21,11 +22,23 @@ OPENROUTER_MODELS = [
 ]
 
 
+def _get_gemini_keys():
+    keys = []
+    multi = os.environ.get("GEMINI_API_KEYS", "")
+    for k in multi.split(","):
+        k = k.strip()
+        if k and k not in keys:
+            keys.append(k)
+    single = os.environ.get("GEMINI_API_KEY", "").strip()
+    if single and single not in keys:
+        keys.append(single)
+    return keys
+
+
 def _get_gemini_client(api_key):
-    global _gemini_client
-    if _gemini_client is None:
-        _gemini_client = genai.Client(api_key=api_key)
-    return _gemini_client
+    if api_key not in _gemini_clients:
+        _gemini_clients[api_key] = genai.Client(api_key=api_key)
+    return _gemini_clients[api_key]
 
 
 def _convert_messages_for_gemini(messages):
@@ -195,25 +208,36 @@ def generate_completion(messages, model=None, temperature=0.7, stream=False):
     """
     Generate completion using Google Gemini SDK (primary) with OpenRouter fallback.
     """
-    gemini_key = os.environ.get("GEMINI_API_KEY")
+    gemini_keys = _get_gemini_keys()
     openrouter_key = os.environ.get("OPENROUTER_API_KEY")
 
-    if not gemini_key and not openrouter_key:
+    if not gemini_keys and not openrouter_key:
         raise ValueError("ไม่พบ GEMINI_API_KEY หรือ OPENROUTER_API_KEY ในระบบ")
+
+    # Round-robin starting key so parallel workers spread load across all GEMINI_API_KEYS
+    global _gemini_key_cursor
+    ordered_keys = []
+    if gemini_keys:
+        start_idx = _gemini_key_cursor % len(gemini_keys)
+        _gemini_key_cursor += 1
+        ordered_keys = gemini_keys[start_idx:] + gemini_keys[:start_idx]
 
     if stream:
         def _unified_stream():
-            if gemini_key:
+            last_err = None
+            for gk in ordered_keys:
                 chunks_yielded = 0
                 try:
-                    for chunk in _call_gemini(messages, gemini_key, temperature=temperature, stream=True):
+                    for chunk in _call_gemini(messages, gk, temperature=temperature, stream=True):
                         chunks_yielded += 1
                         yield chunk
                     return
                 except Exception as e:
+                    last_err = e
                     logger.error(f"Primary Gemini stream failed: {e}")
-                    if chunks_yielded > 0 or not openrouter_key:
+                    if chunks_yielded > 0:
                         raise ValueError(f"เกิดข้อผิดพลาดจากเซิร์ฟเวอร์ AI: {e}")
+                    continue
 
             if openrouter_key:
                 try:
@@ -224,15 +248,18 @@ def generate_completion(messages, model=None, temperature=0.7, stream=False):
                     logger.error(f"Fallback OpenRouter stream failed: {e}")
                     raise ValueError(f"เกิดข้อผิดพลาดจากเซิร์ฟเวอร์ AI: {e}")
 
+            raise ValueError(f"เกิดข้อผิดพลาดจากเซิร์ฟเวอร์ AI: {last_err}")
+
         return _unified_stream()
 
-    if gemini_key:
+    last_err = None
+    for gk in ordered_keys:
         try:
-            return _call_gemini(messages, gemini_key, temperature=temperature, stream=False)
+            return _call_gemini(messages, gk, temperature=temperature, stream=False)
         except Exception as e:
+            last_err = e
             logger.error(f"Primary Gemini call failed: {e}")
-            if not openrouter_key:
-                raise ValueError(f"เกิดข้อผิดพลาดจากเซิร์ฟเวอร์ AI: {e}")
+            continue
 
     if openrouter_key:
         try:
@@ -240,3 +267,5 @@ def generate_completion(messages, model=None, temperature=0.7, stream=False):
         except Exception as e:
             logger.error(f"Fallback OpenRouter call failed: {e}")
             raise ValueError(f"เกิดข้อผิดพลาดจากเซิร์ฟเวอร์ AI: {e}")
+
+    raise ValueError(f"เกิดข้อผิดพลาดจากเซิร์ฟเวอร์ AI: {last_err}")
