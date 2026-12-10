@@ -11,10 +11,10 @@ _gemini_key_cursor = 0
 _openrouter_client = None
 
 GEMINI_MODELS = [
-    "gemini-2.5-flash",
     "gemini-3.5-flash-lite",
     "gemini-3.8-flash",
     "gemini-flash-latest",
+    "gemini-2.5-flash",
 ]
 
 OPENROUTER_MODELS = [
