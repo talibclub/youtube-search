@@ -414,12 +414,8 @@ def get_db_stats(force_refresh: bool = False) -> Dict[str, Any]:
         except Exception:
             pass
 
+        # Avoid full-table scan on transcripts (~700k+ rows = massive Turso Row Reads per call)
         total_segments = 0
-        try:
-            rs_seg = client.execute("SELECT COUNT(*) FROM transcripts")
-            total_segments = rs_seg.rows[0][0]
-        except Exception:
-            pass
         
         client.close()
         
@@ -434,9 +430,9 @@ def get_db_stats(force_refresh: bool = False) -> Dict[str, Any]:
             "db_mode": "turso_cloud" if (db_url and "turso.io" in db_url) else "local_sqlite",
         }
         
-        # Cache for 5 minutes
+        # Cache for 30 minutes to minimize Turso Row Reads
         _stats_cache["data"] = result
-        _stats_cache["expires_at"] = time.time() + 300
+        _stats_cache["expires_at"] = time.time() + 1800
         
         return result
     except Exception as e:

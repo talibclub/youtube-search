@@ -1,9 +1,9 @@
 name: Cloud Auto-Transcribe, Vector Search & Book Polish
 
 on:
-  schedule:
-    # รันอัตโนมัติทุก 1 ชั่วโมงที่นาที :23 (เสถียร ไม่โดน GitHub ดรอปคิว และจบก่อน timeout ทุกครั้ง)
-    - cron: '23 * * * *'
+  # Paused temporarily to protect Turso Free Tier Row Reads quota
+  # schedule:
+  #   - cron: '23 * * * *'
   workflow_dispatch:
     inputs:
       embed_limit:
