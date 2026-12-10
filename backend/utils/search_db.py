@@ -557,42 +557,64 @@ def get_book_draft(video_id: str):
 
 
 def save_book_draft(video_id: str, title: str, draft_text: str, style: str = "book", status: str = "draft") -> bool:
-    """Upsert a polished/edited book draft into Turso DB."""
+    """Upsert a polished/edited book draft into Turso DB with automatic retry."""
     if not video_id or not draft_text:
         return False
-    try:
-        client = get_db_client()
-    except Exception as e:
-        logger.error(f"Cannot connect to DB for save_book_draft: {e}")
-        return False
-    try:
-        client.execute(
-            """CREATE TABLE IF NOT EXISTS book_drafts (
-                video_id TEXT PRIMARY KEY,
-                title TEXT,
-                style TEXT DEFAULT 'book',
-                draft_text TEXT,
-                status TEXT DEFAULT 'draft',
-                updated_at REAL
-            )"""
-        )
-        client.execute(
-            """INSERT INTO book_drafts (video_id, title, style, draft_text, status, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?)
-               ON CONFLICT(video_id) DO UPDATE SET
-                   title = excluded.title,
-                   style = excluded.style,
-                   draft_text = excluded.draft_text,
-                   status = excluded.status,
-                   updated_at = excluded.updated_at""",
-            [video_id, title or "", style, draft_text, status, time.time()],
-        )
-        return True
-    except Exception as e:
-        logger.error(f"Error saving book draft for {video_id}: {e}")
-        return False
-    finally:
-        client.close()
+    last_err = None
+    for attempt in range(3):
+        client = None
+        try:
+            client = get_db_client()
+            try:
+                client.execute(
+                    """INSERT INTO book_drafts (video_id, title, style, draft_text, status, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(video_id) DO UPDATE SET
+                           title = excluded.title,
+                           style = excluded.style,
+                           draft_text = excluded.draft_text,
+                           status = excluded.status,
+                           updated_at = excluded.updated_at""",
+                    [video_id, title or "", style, draft_text, status, time.time()],
+                )
+            except Exception as ie:
+                if "no such table" in str(ie).lower():
+                    client.execute(
+                        """CREATE TABLE IF NOT EXISTS book_drafts (
+                            video_id TEXT PRIMARY KEY,
+                            title TEXT,
+                            style TEXT DEFAULT 'book',
+                            draft_text TEXT,
+                            status TEXT DEFAULT 'draft',
+                            updated_at REAL
+                        )"""
+                    )
+                    client.execute(
+                        """INSERT INTO book_drafts (video_id, title, style, draft_text, status, updated_at)
+                           VALUES (?, ?, ?, ?, ?, ?)
+                           ON CONFLICT(video_id) DO UPDATE SET
+                               title = excluded.title,
+                               style = excluded.style,
+                               draft_text = excluded.draft_text,
+                               status = excluded.status,
+                               updated_at = excluded.updated_at""",
+                        [video_id, title or "", style, draft_text, status, time.time()],
+                    )
+                else:
+                    raise
+            return True
+        except Exception as e:
+            last_err = e
+            if attempt < 2:
+                time.sleep(1.5 * (attempt + 1))
+        finally:
+            if client:
+                try:
+                    client.close()
+                except Exception:
+                    pass
+    logger.error(f"Error saving book draft for {video_id}: {last_err}")
+    return False
 
 
 def get_polished_draft_ids() -> set:
