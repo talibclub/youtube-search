@@ -43,8 +43,8 @@ def process_one_video(vid: str, title: str):
             title=title,
             full_text=full_text,
             style="book",
-            chunk_chars=6500,
-            max_chunk_workers=3,
+            chunk_chars=9500,
+            max_chunk_workers=4,
         )
 
         if not draft or len(draft.strip()) < 80:
