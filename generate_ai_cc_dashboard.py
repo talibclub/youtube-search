@@ -646,7 +646,6 @@ def main():
             'js_runtimes': {'node': {}},
             'rm_cachedir': True,
             'logger': _SilentLogger(),
-            'extractor_args': {'youtube': {'player_client': ['android', 'web']}},
         }
         if not args.no_cookies:
             for cname in ['cookies_new.txt', 'cookies.txt', 'youtube_cookies.txt']:
@@ -729,7 +728,6 @@ def main():
                 'js_runtimes': {'node': {}},  # ใช้ Node.js แก้ YouTube n challenge
                 'rm_cachedir': True,  # Clear cache to fix 403 Forbidden
                 'logger': _ydl_logger,  # Prevent yt-dlp stderr from corrupting Rich progress
-                'extractor_args': {'youtube': {'player_client': ['android', 'web']}}, # Fix 403 Forbidden
             }
             if not args.no_cookies:
                 if cookies_file:
