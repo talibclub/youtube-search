@@ -306,16 +306,16 @@ def search():
         # 2. Vector semantic search (always run in AI mode when FTS has < 8 hits to catch phonetic CC typos!)
         ai_vec = []
         db_url = os.environ.get("TURSO_DATABASE_URL")
-        gemini_key = Config.GEMINI_API_KEY
-        if gemini_key and db_url and "turso.io" in db_url and len(ai_fts) < 8:
+        has_embed_provider = bool((os.environ.get("CLOUDFLARE_ACCOUNT_ID") and os.environ.get("CLOUDFLARE_API_TOKEN")) or Config.GEMINI_API_KEY)
+        if has_embed_provider and db_url and "turso.io" in db_url and len(ai_fts) < 8:
             try:
-                from backend.utils.youtube import generate_embeddings_gemini
+                from backend.utils.youtube import generate_query_embedding
                 semantic_query = f"{query} {' '.join(resolved_terms[:3])}".strip()
-                query_embs = generate_embeddings_gemini([semantic_query], gemini_key, task_type="RETRIEVAL_QUERY")
-                if query_embs:
-                    ai_vec = search_vector(query_embs[0], limit=12, video_ids=speaker_vid_ids or vid_filter)
+                q_emb = generate_query_embedding(semantic_query)
+                if q_emb:
+                    ai_vec = search_vector(q_emb, limit=12, video_ids=speaker_vid_ids or vid_filter)
                     if speaker_vid_ids and len(ai_vec) < 3:
-                        ai_vec.extend(search_vector(query_embs[0], limit=8, video_ids=vid_filter))
+                        ai_vec.extend(search_vector(q_emb, limit=8, video_ids=vid_filter))
             except Exception as ve:
                 logger.error(f"AI mode vector search failed: {ve}")
 
@@ -420,13 +420,13 @@ def search():
     # Step 3: Try semantic search ONLY in smart mode when FTS returned 0 results
     vector_results = []
     db_url = os.environ.get("TURSO_DATABASE_URL")
-    gemini_key = Config.GEMINI_API_KEY
-    if mode == "smart" and gemini_key and db_url and "turso.io" in db_url and not primary_results and not synonym_results:
+    has_embed_provider = bool((os.environ.get("CLOUDFLARE_ACCOUNT_ID") and os.environ.get("CLOUDFLARE_API_TOKEN")) or Config.GEMINI_API_KEY)
+    if mode == "smart" and has_embed_provider and db_url and "turso.io" in db_url and not primary_results and not synonym_results:
         try:
-            from backend.utils.youtube import generate_embeddings_gemini
-            query_embs = generate_embeddings_gemini([query], gemini_key, task_type="RETRIEVAL_QUERY")
-            if query_embs:
-                vector_results = search_vector(query_embs[0], limit=15, video_ids=vid_filter)
+            from backend.utils.youtube import generate_query_embedding
+            q_emb = generate_query_embedding(query)
+            if q_emb:
+                vector_results = search_vector(q_emb, limit=15, video_ids=vid_filter)
         except Exception as ve:
             logger.error(f"Vector search failed: {ve}")
 
@@ -958,15 +958,15 @@ def chat():
                 
                 # 2. Vector Search (Semantic) — ALWAYS run when configured so vague/conceptual questions find the right clip
                 vector_results = []
-                gemini_key = Config.GEMINI_API_KEY
+                has_embed_provider = bool((os.environ.get("CLOUDFLARE_ACCOUNT_ID") and os.environ.get("CLOUDFLARE_API_TOKEN")) or Config.GEMINI_API_KEY)
                 db_url = os.environ.get("TURSO_DATABASE_URL")
-                if gemini_key and db_url and "turso.io" in db_url:
+                if has_embed_provider and db_url and "turso.io" in db_url:
                     try:
-                        from backend.utils.youtube import generate_embeddings_gemini
+                        from backend.utils.youtube import generate_query_embedding
                         from backend.utils.search_db import search_vector
-                        query_embs = generate_embeddings_gemini([last_message], gemini_key, task_type="RETRIEVAL_QUERY")
-                        if query_embs:
-                            raw_vec = search_vector(query_embs[0], limit=6)
+                        q_emb = generate_query_embedding(last_message)
+                        if q_emb:
+                            raw_vec = search_vector(q_emb, limit=6)
                             # Keep only reasonably relevant semantic matches (cosine similarity >= 65%)
                             vector_results = [r for r in raw_vec if r.get("max_score", 0) >= 65.0]
                     except Exception as ve:

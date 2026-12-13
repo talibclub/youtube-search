@@ -146,8 +146,10 @@ def main() -> None:
     parser.add_argument("--window-seconds", type=float, default=90.0, help="Seconds per semantic paragraph window.")
     parser.add_argument("--sleep", type=float, default=0.3, help="Seconds to pause between videos.")
     parser.add_argument("--reverse", action="store_true", help="Process videos in reverse order so 2 machines never collide.")
+    parser.add_argument("--engine", choices=["gemini", "bge-m3"], default="gemini", help="Embedding engine: gemini (API) or bge-m3 (free unlimited local ONNX CPU).")
     args = parser.parse_args()
 
+    use_local_bge = (args.engine == "bge-m3")
     raw_multi = os.environ.get("GEMINI_API_KEYS", "")
     api_keys = [k.strip() for k in raw_multi.split(",") if k.strip()]
     primary_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
@@ -155,16 +157,23 @@ def main() -> None:
         api_keys.insert(0, primary_key)
 
     db_url = os.environ.get("TURSO_DATABASE_URL")
-    if not api_keys:
+    if not use_local_bge and not api_keys:
         console.print("[bold red]❌ GEMINI_API_KEY / GEMINI_API_KEYS is missing in .env[/bold red]")
         sys.exit(1)
     if not db_url or "turso.io" not in db_url:
         console.print("[bold red]❌ TURSO_DATABASE_URL must point to Turso for vector embeddings.[/bold red]")
         sys.exit(1)
 
-    console.print(Panel(f"[bold cyan]🚀 Assabiqoon Semantic Embeddings (Google Gemini - Free 1024-dim | {len(api_keys)} API key(s))[/bold cyan]\n"
-                        "[dim]Grouping transcripts into ~60s semantic paragraphs and generating vector embeddings in parallel...[/dim]",
-                        border_style="cyan"))
+    if use_local_bge:
+        from backend.utils.bge_m3_local import embed_texts_bge_m3_local
+        api_keys = ["LOCAL_BGE_M3"]
+        console.print(Panel("[bold green]🚀 Assabiqoon Semantic Embeddings (Local ONNX BAAI/bge-m3 — 100% FREE & UNLIMITED!)[/bold green]\n"
+                            "[dim]Running 1024-dim multilingual Thai+Arabic embeddings locally on CPU (compatible with Cloudflare @cf/baai/bge-m3)...[/dim]",
+                            border_style="green"))
+    else:
+        console.print(Panel(f"[bold cyan]🚀 Assabiqoon Semantic Embeddings (Google Gemini - Free 1024-dim | {len(api_keys)} API key(s))[/bold cyan]\n"
+                            "[dim]Grouping transcripts into ~90s semantic paragraphs and generating vector embeddings in parallel...[/dim]",
+                            border_style="cyan"))
 
     client = get_db_client()
     ensure_tables(client)
@@ -228,7 +237,10 @@ def main() -> None:
                 short_title = video_title[:45] + "..." if len(video_title) > 45 else video_title
 
                 try:
-                    embeddings = generate_embeddings_gemini(texts, key, task_type="RETRIEVAL_DOCUMENT")
+                    if use_local_bge:
+                        embeddings = embed_texts_bge_m3_local(texts, batch_size=8)
+                    else:
+                        embeddings = generate_embeddings_gemini(texts, key, task_type="RETRIEVAL_DOCUMENT")
                 except RuntimeError as qe:
                     if "GEMINI_DAILY_QUOTA_EXHAUSTED" in str(qe):
                         print(f"[Key #{worker_idx}] Daily quota reached. Re-queuing {video_id} and retiring key.")

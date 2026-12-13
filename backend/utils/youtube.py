@@ -977,3 +977,51 @@ class YouTubeClient:
             logger.error(f"Error searching YouTube API for {query} in {channel_name}: {e}")
             return []
 
+
+def generate_embeddings_cloudflare_bge_m3(
+    texts: list[str],
+    account_id: str | None = None,
+    api_token: str | None = None,
+    batch_size: int = 32,
+) -> list[list[float]]:
+    """Generate 1024-dim BAAI/bge-m3 embeddings via Cloudflare Workers AI (free 10k neurons/day)."""
+    acc = (account_id or os.environ.get("CLOUDFLARE_ACCOUNT_ID") or "").strip()
+    tok = (api_token or os.environ.get("CLOUDFLARE_API_TOKEN") or "").strip()
+    if not texts or not acc or not tok:
+        return []
+
+    url = f"https://api.cloudflare.com/client/v4/accounts/{acc}/ai/run/@cf/baai/bge-m3"
+    headers = {
+        "Authorization": f"Bearer {tok}",
+        "Content-Type": "application/json",
+    }
+    all_vecs: list[list[float]] = []
+    for i in range(0, len(texts), batch_size):
+        batch = [(t or "").strip() or " " for t in texts[i : i + batch_size]]
+        resp = requests.post(url, headers=headers, json={"text": batch}, timeout=30)
+        resp.raise_for_status()
+        payload = resp.json()
+        data = (payload.get("result") or {}).get("data") or []
+        if len(data) != len(batch):
+            raise RuntimeError(f"Cloudflare bge-m3 returned {len(data)}/{len(batch)} embeddings")
+        all_vecs.extend(data)
+    return all_vecs
+
+
+def generate_query_embedding(query_text: str) -> list[float] | None:
+    """Embed a single search query using Cloudflare @cf/baai/bge-m3 (preferred) or Gemini fallback."""
+    text = (query_text or "").strip()
+    if not text:
+        return None
+    cf_acc = (os.environ.get("CLOUDFLARE_ACCOUNT_ID") or "").strip()
+    cf_tok = (os.environ.get("CLOUDFLARE_API_TOKEN") or "").strip()
+    if cf_acc and cf_tok:
+        vecs = generate_embeddings_cloudflare_bge_m3([text], account_id=cf_acc, api_token=cf_tok)
+        return vecs[0] if vecs else None
+    gemini_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+    if gemini_key:
+        vecs = generate_embeddings_gemini([text], gemini_key, task_type="RETRIEVAL_QUERY")
+        return vecs[0] if vecs else None
+    return None
+
+
