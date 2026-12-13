@@ -32,9 +32,9 @@ if ((Test-Path $LogFile) -and ((Get-Item $LogFile).Length -gt 5MB)) {
 try {
     "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] === HOME LAPTOP RUN STARTED ===" | Out-File -Append -FilePath $LogFile -Encoding utf8
 
-    # Step 1: Gemini Free Vector Embeddings (Search Accuracy First, Reverse Order)
-    "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] [1/3] Vector Embeddings (--reverse --limit-videos $EmbedLimit)" | Out-File -Append -FilePath $LogFile -Encoding utf8
-    python -u generate_embeddings_backfill.py --reverse --limit-videos $EmbedLimit --window-seconds 90 2>&1 | Out-File -Append -FilePath $LogFile -Encoding utf8
+    # Step 1: Free Unlimited Local ONNX BAAI/bge-m3 Vector Embeddings (Reverse Order)
+    "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] [1/3] Vector Embeddings (bge-m3 --reverse --limit-videos $EmbedLimit)" | Out-File -Append -FilePath $LogFile -Encoding utf8
+    python -u generate_embeddings_backfill.py --engine bge-m3 --reverse --limit-videos $EmbedLimit --window-seconds 90 2>&1 | Out-File -Append -FilePath $LogFile -Encoding utf8
 
     # Step 2: Residential-IP CC Transcription (No Cookies Required, Reverse Order)
     "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] [2/3] CC Transcription (--no-cookies --reverse --limit $TranscribeLimit)" | Out-File -Append -FilePath $LogFile -Encoding utf8
