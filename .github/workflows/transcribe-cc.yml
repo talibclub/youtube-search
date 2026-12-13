@@ -2,34 +2,75 @@ name: Cloud Auto-Transcribe, Vector Search & Book Polish
 
 on:
   schedule:
-    # รันอัตโนมัติทุก 1 ชั่วโมงที่นาที :23 (ปลอดภัยต่อ Turso Row Reads หลังตัด full-table COUNT(*) ออกแล้ว)
-    - cron: '23 * * * *'
+    # รันต่อเนื่องแทบตลอด 24 ชม. (รอบละ ~5.5 ชม. ทุก 6 ชม.) แม้ปิดเครื่องคอมที่บ้าน!
+    - cron: '23 */6 * * *'
   workflow_dispatch:
     inputs:
       embed_limit:
-        description: 'จำนวนคลิปที่สร้าง AI Vector Embeddings ต่อรอบ (Job 1 ขนาน, แนะนำ 40-60)'
+        description: 'จำนวนคลิปต่อเครื่อง (รันขนาน 4 เครื่อง = x4, แนะนำ 700/เครื่อง = 2,800 คลิป)'
         required: false
-        default: '50'
+        default: '700'
       polish_limit:
-        description: 'จำนวนคลิปที่เกลาหนังสือฉบับเต็มต่อรอบ (Job 2 ขนาน 4 workers, แนะนำ 35)'
+        description: 'จำนวนคลิปที่เกลาหนังสือฉบับเต็มต่อรอบ (รันยาว 5.5 ชม., แนะนำ 200)'
         required: false
-        default: '35'
+        default: '200'
       repair_limit:
-        description: 'จำนวนคลิปที่ซ่อมคำเพี้ยนในสคริปต์ต่อรอบ (Job 2 ขนาน, แนะนำ 10)'
+        description: 'จำนวนคลิปที่ซ่อมคำเพี้ยนในสคริปต์ต่อรอบ (แนะนำ 20)'
         required: false
-        default: '10'
+        default: '20'
 
 concurrency:
   group: transcribe-and-polish
   cancel-in-progress: false
 
 jobs:
-  # ═══════════════════════════════════════════════════════════
-  #  JOB 1 (PARALLEL): Sync Channel + AI Vector Embeddings
-  # ═══════════════════════════════════════════════════════════
+  # ═══════════════════════════════════════════════════════════════════════
+  #  JOB 1 (4 PARALLEL CLOUD RUNNERS): Free Unlimited BAAI/bge-m3 Vectors
+  #  Runs 4 disjoint shards simultaneously for up to 5.5 hours — even when PC is OFF!
+  # ═══════════════════════════════════════════════════════════════════════
   vector-embeddings:
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1/4", "2/4", "3/4", "4/4"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Cache HuggingFace BAAI/bge-m3 ONNX model
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-bge-m3-int8-v1
+
+      - name: Install Python dependencies
+        run: |
+          pip install --upgrade pip
+          pip install -r backend/requirements.txt
+          pip install rich onnxruntime tokenizers huggingface_hub numpy
+
+      - name: Step 1 - Generate AI Vector Embeddings (Shard ${{ matrix.shard }} | Free Unlimited BAAI/bge-m3)
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: |
+          LIMIT="${{ github.event.inputs.embed_limit || '700' }}"
+          python -u generate_embeddings_backfill.py --engine bge-m3 --shard "${{ matrix.shard }}" --limit-videos "$LIMIT" --window-seconds 90
+
+  # ═══════════════════════════════════════════════════════════════════════
+  #  JOB 2 (PARALLEL): Channel Sync + Unabridged Book Polish + QA Repair
+  # ═══════════════════════════════════════════════════════════════════════
+  book-polish-and-repair:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
     permissions:
       contents: write
 
@@ -46,17 +87,9 @@ jobs:
         run: |
           pip install --upgrade pip
           pip install -r backend/requirements.txt
-          pip install rich onnxruntime tokenizers huggingface_hub numpy
+          pip install rich
 
-      - name: Step 1 - Generate AI Vector Embeddings (Free Unlimited Local ONNX BAAI/bge-m3 1024-dim)
-        env:
-          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
-          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
-        run: |
-          LIMIT="${{ github.event.inputs.embed_limit || '80' }}"
-          python -u generate_embeddings_backfill.py --engine bge-m3 --limit-videos "$LIMIT" --window-seconds 90
-
-      - name: Step 2 - Auto-Sync New YouTube Videos to Channel Cache (Non-blocking)
+      - name: Step 0 - Auto-Sync New YouTube Videos to Channel Cache (Non-blocking)
         continue-on-error: true
         env:
           YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
@@ -87,29 +120,7 @@ jobs:
             git push
           fi
 
-  # ═══════════════════════════════════════════════════════════
-  #  JOB 2 (PARALLEL): Unabridged Book Polishing + QA Repair
-  # ═══════════════════════════════════════════════════════════
-  book-polish-and-repair:
-    runs-on: ubuntu-latest
-    timeout-minutes: 55
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: Install Python dependencies
-        run: |
-          pip install --upgrade pip
-          pip install -r backend/requirements.txt
-          pip install rich onnxruntime tokenizers huggingface_hub numpy
-
-      - name: Step 1 - Unabridged Book-Draft Polishing (Parallel 4 Workers)
+      - name: Step 1 - Unabridged Book-Draft Polishing (Parallel 4 Workers, 5.5h Continuous)
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
@@ -117,7 +128,7 @@ jobs:
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
           YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
         run: |
-          LIMIT="${{ github.event.inputs.polish_limit || '35' }}"
+          LIMIT="${{ github.event.inputs.polish_limit || '200' }}"
           python -u auto_polish_drafts.py --limit "$LIMIT" --workers 4
 
       - name: Step 2 - Repair Corrupted Whisper Transcripts (Fast Batch)
@@ -126,5 +137,5 @@ jobs:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
         run: |
-          LIMIT="${{ github.event.inputs.repair_limit || '10' }}"
+          LIMIT="${{ github.event.inputs.repair_limit || '20' }}"
           python -u clean_corrupted_transcripts.py --limit "$LIMIT"

@@ -147,6 +147,7 @@ def main() -> None:
     parser.add_argument("--sleep", type=float, default=0.3, help="Seconds to pause between videos.")
     parser.add_argument("--reverse", action="store_true", help="Process videos in reverse order so 2 machines never collide.")
     parser.add_argument("--engine", choices=["gemini", "bge-m3"], default="gemini", help="Embedding engine: gemini (API) or bge-m3 (free unlimited local ONNX CPU).")
+    parser.add_argument("--shard", default="", help="Optional shard spec like '1/4' to split work cleanly across parallel cloud runners.")
     args = parser.parse_args()
 
     use_local_bge = (args.engine == "bge-m3")
@@ -188,6 +189,14 @@ def main() -> None:
     video_ids = [vid for vid in fetch_video_ids(client, args.limit_videos * 2) if vid not in done]
     if args.reverse:
         video_ids = list(reversed(video_ids))
+    if args.shard and "/" in args.shard:
+        try:
+            s_idx, s_tot = [int(x.strip()) for x in args.shard.split("/", 1)]
+            if 1 <= s_idx <= s_tot:
+                video_ids = [vid for i, vid in enumerate(video_ids) if (i % s_tot) == (s_idx - 1)]
+                console.print(f"[cyan]Shard {s_idx}/{s_tot}: assigned {len(video_ids)} unique videos[/cyan]")
+        except Exception:
+            pass
     video_ids = video_ids[:args.limit_videos]
 
     if not video_ids:
