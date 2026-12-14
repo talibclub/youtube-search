@@ -28,6 +28,10 @@ def get_db_client():
 
 def ensure_tables(client):
     """Ensures that both the relational transcripts table (with indexes) and FTS table exist."""
+    # On Vercel serverless read-only requests, tables already exist in Turso Cloud;
+    # skipping DDL avoids taking SQLite write locks on cold start and keeps the site fast/online.
+    if os.environ.get("VERCEL") == "1" and os.environ.get("TURSO_DATABASE_URL"):
+        return
     try:
         client.batch([
             "CREATE TABLE IF NOT EXISTS transcribed_videos (video_id TEXT PRIMARY KEY)",
