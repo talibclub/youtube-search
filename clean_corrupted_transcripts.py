@@ -405,6 +405,7 @@ def main():
     parser.add_argument("--reverse", action="store_true", help="Scan from oldest/end first (for Home Laptop)")
     parser.add_argument("--full", action="store_true", help="Proofread ALL lines of matched video")
     parser.add_argument("--dry-run", action="store_true", help="Only scan without modifying DB")
+    parser.add_argument("--only-bar5-done", action="store_true", help="Only QA videos already marked 'done' in retranscribe_audit (Bar 5 pipeline)")
     parser.add_argument("--sync-clean-and-dict", action="store_true", help="Mark 591 clean videos + fix 72k exact spelling typos via local backup index first")
     args = parser.parse_args()
 
@@ -422,10 +423,15 @@ def main():
         todo_vids = [args.video_id]
     else:
         done_rep = {r[0]["value"] for r in db.exec(["SELECT video_id FROM repaired_videos"])[0]["response"]["result"]["rows"]}
-        all_vids = [r[0]["value"] for r in db.exec(["SELECT video_id FROM transcribed_videos"])[0]["response"]["result"]["rows"]]
+        if args.only_bar5_done:
+            db.exec(["CREATE TABLE IF NOT EXISTS retranscribe_audit (video_id TEXT PRIMARY KEY, status TEXT DEFAULT 'pending', reason TEXT, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"])
+            all_vids = [r[0]["value"] for r in db.exec(["SELECT video_id FROM retranscribe_audit WHERE status = 'done'"])[0]["response"]["result"]["rows"]]
+        else:
+            all_vids = [r[0]["value"] for r in db.exec(["SELECT video_id FROM transcribed_videos"])[0]["response"]["result"]["rows"]]
         ordered = list(reversed(all_vids)) if args.reverse else all_vids
         todo_vids = [v for v in ordered if v not in done_rep][: args.limit]
-        print(f"Total CC={len(all_vids)} | Already QA-checked={len(done_rep)} | Batch queued={len(todo_vids)} (workers={args.workers})")
+        mode_tag = " [ONLY BAR5 DONE]" if args.only_bar5_done else ""
+        print(f"Total Eligible={len(all_vids)}{mode_tag} | Already QA-checked={len(done_rep)} | Batch queued={len(todo_vids)} (workers={args.workers})")
 
     proofreader = None if args.dry_run else MultiKeyProofreader()
     t_all = time.time()

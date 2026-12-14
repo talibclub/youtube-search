@@ -65,6 +65,7 @@ def main():
     parser.add_argument("--limit", type=int, default=40, help="Max videos to polish per run (0 = unlimited)")
     parser.add_argument("--workers", type=int, default=2, help="Number of parallel video workers (default: 2)")
     parser.add_argument("--reverse", action="store_true", help="Polish oldest videos first so 2 machines never collide")
+    parser.add_argument("--only-bar5-done", action="store_true", help="Only polish videos already marked 'done' in retranscribe_audit (Bar 5 pipeline)")
     args = parser.parse_args()
 
     print(f"[auto_polish] Checking channel {args.channel} (workers={args.workers})...")
@@ -73,10 +74,16 @@ def main():
     title_map = {v["id"]: v.get("title", v["id"]) for v in videos}
 
     stats = get_db_stats(force_refresh=True)
-    transcribed_ids = stats.get("transcribed_ids") or []
-    if not transcribed_ids:
-        print("[auto_polish] No transcribed videos found in DB.")
-        return
+    if args.only_bar5_done:
+        transcribed_ids = stats.get("retranscribe_done_ids") or []
+        if not transcribed_ids:
+            print("[auto_polish] No Bar-5 re-transcribed videos ready yet. Waiting for Colab Bar 5.")
+            return
+    else:
+        transcribed_ids = stats.get("transcribed_ids") or []
+        if not transcribed_ids:
+            print("[auto_polish] No transcribed videos found in DB.")
+            return
 
     polished_ids = get_polished_draft_ids()
     transcribed_set = set(transcribed_ids)
