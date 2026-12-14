@@ -10,9 +10,12 @@
 ให้ Agent รันตามลำดับนี้เลย:
 
 1. **เช็กไฟล์ `.env` ในโฟลเดอร์โปรเจกต์:**
-   - ต้องมีอย่างน้อย: `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY` (และควรมี `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`)
+   - ต้องชี้ไปที่ **Turso DB บัญชีใหม่ `vmafia`** (`TURSO_DATABASE_URL=https://youtube-search-db-vmafia.aws-ap-northeast-1.turso.io` + `TURSO_AUTH_TOKEN` ตัวใหม่จากเครื่องที่ทำงาน!)
+   - **เร่งสปีดสูงสุด (Multi-Key Rotation):** ใส่คีย์หลายตัวคั่นด้วย `,` ใน `.env` ได้เลย:
+     - `GEMINI_API_KEYS=key1,key2,key3,key4,key5` (5 คีย์ = เร็วขึ้น 5 เท่า!)
+     - `GROQ_API_KEYS=gsk_key1,gsk_key2,gsk_key3` (คีย์ฟรีจาก https://console.groq.com/keys ช่วยซ่อมสคริปต์และถอดเสียงได้ไวสุดๆ!)
    - **ห้าม** พิมพ์ค่า Key/Token ออกมาในแชท
-   - ถ้ายังไม่มีไฟล์ `.env` ให้แจ้งผู้ใช้ให้นำไฟล์ `.env` จากคอมที่ทำงานมาวางในโฟลเดอร์โปรเจกต์ก่อน
+   - ถ้ายังไม่มีไฟล์ `.env` ตัวใหม่ (ที่ชี้ไป `vmafia`) ให้แจ้งผู้ใช้ให้นำไฟล์ `.env` จากคอมที่ทำงานมาวางก่อน
 
 2. **อัปเดตแพ็กเกจสำคัญ (รันครั้งเดียว):**
    ```powershell
@@ -21,19 +24,21 @@
    ```
    *(อัปเดต `yt-dlp` สำคัญมาก เพื่อไม่ให้ติด Error `Requested format is not available` เวลาโหลดเสียงจาก YouTube)*
 
-3. **เช็กยอดล่าสุดจาก Turso Cloud DB** (ด้วย `get_db_stats()` จาก `backend.utils.search_db`) เพื่อรายงานผู้ใช้ว่าตอนนี้ CC / Book Drafts / AI Vector ไปถึงไหนแล้ว
+3. **เช็กยอดล่าสุดจาก Turso Cloud DB (`vmafia`)** (ด้วย `get_db_stats()` จาก `backend.utils.search_db`) เพื่อรายงานผู้ใช้ว่าตอนนี้ CC / Book Drafts / AI Vector / Transcript QA ไปถึงไหนแล้ว
 
-4. **รันงานหลัก 2 ตัวบนคอมที่บ้าน (วิ่งสวนทางกับคอมที่ทำงาน ไม่ชนกัน 100%):**
-   - **งานที่ 1 — ถอดเสียง CC ด้วยเน็ตบ้าน (สำคัญที่สุด! ไม่ต้องใช้ YouTube Cookies):**
+4. **รันงานหลัก 3 ตัวบนคอมที่บ้าน (วิ่งสวนทางกับคอมที่ทำงาน ไม่ชนกัน 100%):**
+   - **งานที่ 1 — ถอดเสียง CC ด้วยเน็ตบ้าน (ไม่ต้องใช้ YouTube Cookies!):**
      ```powershell
      python -u generate_ai_cc_dashboard.py --no-cookies --reverse --limit 100
      ```
-     *(รันแบบ background task — ใช้ `--reverse` เพื่อถอดจากคลิปเก่า → ใหม่ สวนทางกับคอมที่ทำงาน)*
-   - **งานที่ 2 — เกลาหนังสือฉบับเต็ม (Unabridged Chunk-by-chunk ไม่ย่อความ):**
+   - **งานที่ 2 — ตรวจซ่อมคำเพี้ยนในสคริปต์ตามเวลา (ใช้ทั้ง 5 คีย์ Gemini + หลายคีย์ Groq วนอัตโนมัติ!):**
+     ```powershell
+     python -u clean_corrupted_transcripts.py --limit 300 --reverse
+     ```
+   - **งานที่ 3 — เกลาหนังสือฉบับเต็ม (Unabridged Chunk-by-chunk ไม่ย่อความ):**
      ```powershell
      python -u auto_polish_drafts.py --limit 150 --workers 4
      ```
-     *(รันแบบ background task ควบคู่กันได้)*
 
 5. **สำหรับ AI Vector (`BAAI/bge-m3` 1024-dim — ฟรีไม่จำกัด):**
    - **แนะนำที่สุด:** เปิดเบราว์เซอร์เข้า **Google Colab Free NVIDIA T4 GPU**:
