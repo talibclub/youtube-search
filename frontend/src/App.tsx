@@ -136,6 +136,10 @@ export function App() {
   const [bookDraftLoading, setBookDraftLoading] = useState<boolean>(false);
   const [bookDraftSaving, setBookDraftSaving] = useState<boolean>(false);
   const [bookDraftStyle, setBookDraftStyle] = useState<"book" | "clean_transcript">("book");
+  const transcriptCacheRef = useRef<
+    Record<string, { text: string; start: number; timestamp: string; speaker?: string }[]>
+  >({});
+  const bookDraftCacheRef = useRef<Record<string, { draft: string; status: string }>>({});
 
   // Bookmarks
   const [bookmarks, setBookmarks] = useLocalStorage<Bookmark[]>("starred_bookmarks", []);
@@ -418,11 +422,20 @@ export function App() {
     setActiveTranscriptVideoId(videoId);
     setActiveTranscriptTitle(titleOverride || matchedVid?.title || `วิดีโอ ${videoId}`);
     setModalView("transcript");
-    setBookDraft("");
-    setBookDraftStatus("");
+    const cachedBook = bookDraftCacheRef.current[`${videoId}:book`];
+    setBookDraft(cachedBook ? cachedBook.draft : "");
+    setBookDraftStatus(cachedBook ? cachedBook.status : "");
+    setHighlightedStart(highlightStart !== undefined ? highlightStart : null);
+
+    const cachedTranscript = transcriptCacheRef.current[videoId];
+    if (cachedTranscript && cachedTranscript.length > 0) {
+      setFullTranscript(cachedTranscript);
+      setTranscriptLoading(false);
+      return;
+    }
+
     setTranscriptLoading(true);
     setFullTranscript([]);
-    setHighlightedStart(highlightStart !== undefined ? highlightStart : null);
 
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => controller.abort(), 25000);
@@ -453,6 +466,7 @@ export function App() {
           speaker: t.speaker,
         };
       });
+      transcriptCacheRef.current[videoId] = formatted;
       setFullTranscript(formatted);
     } catch (err: any) {
       const message =
@@ -474,6 +488,12 @@ export function App() {
     if (!activeTranscriptVideoId || bookDraftLoading) return;
     setBookDraftStyle(style);
     setModalView("book");
+    const cacheKey = `${activeTranscriptVideoId}:${style}`;
+    if (!force && bookDraftCacheRef.current[cacheKey]) {
+      setBookDraft(bookDraftCacheRef.current[cacheKey].draft);
+      setBookDraftStatus(bookDraftCacheRef.current[cacheKey].status);
+      return;
+    }
     setBookDraftLoading(true);
     try {
       const response = await fetch(`${API_BASE}/api/format-book-draft`, {
@@ -488,8 +508,11 @@ export function App() {
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "เรียบเรียงต้นฉบับไม่สำเร็จ");
-      setBookDraft(data.draft || "");
-      setBookDraftStatus(data.status || "draft");
+      const draftText = data.draft || "";
+      const draftStatus = data.status || "draft";
+      bookDraftCacheRef.current[cacheKey] = { draft: draftText, status: draftStatus };
+      setBookDraft(draftText);
+      setBookDraftStatus(draftStatus);
       addToast(data.cached ? "โหลดต้นฉบับที่ AI เรียบเรียงไว้แล้ว" : "เรียบเรียงต้นฉบับพร้อมตรวจคำแล้ว");
     } catch (err: any) {
       addToast(err.message || "เกิดข้อผิดพลาดในการเรียบเรียง", "error");
@@ -515,6 +538,8 @@ export function App() {
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "บันทึกไม่สำเร็จ");
+      const saveCacheKey = `${activeTranscriptVideoId}:${bookDraftStyle}`;
+      bookDraftCacheRef.current[saveCacheKey] = { draft: bookDraft, status: "reviewed" };
       setBookDraftStatus("reviewed");
       addToast("บันทึกการตรวจคำลงฐานข้อมูลแล้ว ✓");
     } catch (err: any) {
