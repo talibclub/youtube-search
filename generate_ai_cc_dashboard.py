@@ -212,7 +212,7 @@ def compress_for_groq(audio_path, temp_dir):
 #  🚀 Groq Whisper (Primary Engine)
 # ══════════════════════════════════════════════════════════════
 
-def transcribe_with_groq_direct(send_path, groq_api_key, progress=None, task_id=None):
+def transcribe_with_groq_direct(send_path, groq_api_key, progress=None, task_id=None, language="th"):
     """Core function to send a single audio file to Groq Whisper."""
     url = "https://api.groq.com/openai/v1/audio/transcriptions"
     headers = {"Authorization": f"Bearer {groq_api_key}"}
@@ -228,10 +228,12 @@ def transcribe_with_groq_direct(send_path, groq_api_key, progress=None, task_id=
                 data = {
                     "model": "whisper-large-v3",
                     "response_format": "verbose_json",
-                    "language": "th",
                     "temperature": "0",
-                    "prompt": "การบรรยายศาสนาอิสลามภาษาไทยผสมคำศัพท์ภาษาอาหรับ เช่น อัลลอฮ์ เราะซูล ซุนนะฮ์ หะดีษ อะกีดะฮ์ เตาฮีด บิดอะฮ์ ฟิกฮ์ ดุอาอ์ สะลัฟ อัลกุรอาน ศอฮาบะฮ์ อิคลาศ รอมฎอน ละหมาด บิสมิลลาฮ์ บนู่อิสรออีล อิบนุตัยมียะฮ์",
                 }
+                if language and language != "auto":
+                    data["language"] = language
+                if language == "th":
+                    data["prompt"] = "การบรรยายศาสนาอิสลามภาษาไทยผสมคำศัพท์ภาษาอาหรับ เช่น อัลลอฮ์ เราะซูล ซุนนะฮ์ หะดีษ อะกีดะฮ์ เตาฮีด บิดอะฮ์ ฟิกฮ์ ดุอาอ์ สะลัฟ อัลกุรอาน ศอฮาบะฮ์ อิคลาศ รอมฎอน ละหมาด บิสมิลลาฮ์ บนู่อิสรออีล อิบนุตัยมียะฮ์"
                 response = requests.post(url, headers=headers, files=files, data=data, timeout=300)
 
             if response.status_code == 200:
@@ -269,9 +271,10 @@ def transcribe_with_groq_direct(send_path, groq_api_key, progress=None, task_id=
     return transcript
 
 
-def proofread_transcript_with_gemini(transcript, gemini_client, progress=None, task_id=None, batch_size=140):
+def proofread_transcript_with_gemini(transcript, gemini_client, progress=None, task_id=None, batch_size=140, translate_to_thai=False):
     """Post-process raw Whisper Thai+Arabic transcript using Gemini to fix hallucinations,
     stray Arabic/Latin characters glued into Thai words, and repeated-character glitches
+    (or translate foreign-language Arabic/English transcripts faithfully into Thai)
     while strictly preserving exact segment indices and timestamps.
     """
     if not transcript or not gemini_client or not types:
@@ -285,18 +288,30 @@ def proofread_transcript_with_gemini(transcript, gemini_client, progress=None, t
         start_i = b_idx * batch_size
         end_i = min(start_i + batch_size, len(cleaned))
         lines = [f"[{i}] {cleaned[i]['text']}" for i in range(start_i, end_i)]
-        prompt = (
-            "คุณคือผู้เชี่ยวชาญตรวจแก้คำบรรยาย (Subtitle Proofreader) ภาษาไทยสำหรับคลิปบรรยายศาสนาอิสลาม\n"
-            "ข้อความด้านล่างถอดมาจากเสียงด้วย Whisper จึงอาจมีคำเพี้ยน ตัวอักษรอาหรับ/อังกฤษปนติดคำไทย "
-            "(เช่น 'บนู่อิสรออีف' -> 'บนู่อิสรออีล', 'PH,') หรือพยัญชนะซ้ำหลอน (เช่น 'กลุ่มกกก', 'แตกเป็นเมรุกกิกกุมคีรกกกค์', 'แตกเยค' -> 'แตกแยก')\n"
-            "กติกาสำคัญ:\n"
-            "1. แก้เฉพาะคำผิด ตัวอักษรเพี้ยน อักษรอาหรับ/อังกฤษที่ปนผิดที่ และคำหลอนซ้ำ ให้เป็นภาษาไทยที่ถูกต้องตามบริบทอิสลาม\n"
-            "2. ใช้การทับศัพท์อิสลามมาตรฐาน เช่น อัลลอฮ์, เราะซูล, ซุนนะฮ์, หะดีษ, อะกีดะฮ์, เตาฮีด, บิดอะฮ์, ฟิกฮ์, สะลัฟ, ศอฮาบะฮ์, บนู่อิสรออีล, อิบนุตัยมียะฮ์\n"
-            "3. ห้ามย่อ ห้ามรวมบรรทัด และห้ามตัดบรรทัดทิ้ง ต้องส่งคืนครบทุกหมายเลขในรูปแบบเดิมเป๊ะๆ คือ:\n"
-            "[หมายเลข] ข้อความที่แก้แล้ว\n"
-            "4. ตอบเฉพาะบรรทัด [หมายเลข] ข้อความ เท่านั้น ห้ามอธิบายเพิ่มเติม\n\n"
-            + "\n".join(lines)
-        )
+        if translate_to_thai:
+            prompt = (
+                "คุณคือผู้เชี่ยวชาญแปลคำบรรยายศาสนาอิสลาม (แนวทางอะฮ์ลุสซุนนะฮ์ วัลญะมาอะฮ์ / สะลัฟ) จากภาษาอาหรับหรืออังกฤษเป็นภาษาไทย\n"
+                "กติกาสำคัญ:\n"
+                "1. แปลทุกบรรทัดเป็นภาษาไทยที่ถูกต้อง ชัดเจน ตรงตามความหมายต้นฉบับ ห้ามแต่งเติมและห้ามย่อความ\n"
+                "2. ใช้การทับศัพท์อิสลามมาตรฐาน เช่น อัลลอฮ์, เราะซูล, ซุนนะฮ์, หะดีษ, อะกีดะฮ์, เตาฮีด, บิดอะฮ์, ฟิกฮ์, สะลัฟ, ศอฮาบะฮ์, ดุอาอ์, กุนูต\n"
+                "3. ห้ามรวมบรรทัดและห้ามตัดบรรทัดทิ้ง ต้องส่งคืนครบทุกหมายเลขในรูปแบบเดิมเป๊ะๆ คือ:\n"
+                "[หมายเลข] ข้อความแปลภาษาไทย\n"
+                "4. ตอบเฉพาะบรรทัด [หมายเลข] ข้อความ เท่านั้น ห้ามอธิบายเพิ่มเติม\n\n"
+                + "\n".join(lines)
+            )
+        else:
+            prompt = (
+                "คุณคือผู้เชี่ยวชาญตรวจแก้คำบรรยาย (Subtitle Proofreader) ภาษาไทยสำหรับคลิปบรรยายศาสนาอิสลาม\n"
+                "ข้อความด้านล่างถอดมาจากเสียงด้วย Whisper จึงอาจมีคำเพี้ยน ตัวอักษรอาหรับ/อังกฤษปนติดคำไทย "
+                "(เช่น 'บนู่อิสรออีف' -> 'บนู่อิสรออีล', 'PH,') หรือพยัญชนะซ้ำหลอน (เช่น 'กลุ่มกกก', 'แตกเป็นเมรุกกิกกุมคีรกกกค์', 'แตกเยค' -> 'แตกแยก')\n"
+                "กติกาสำคัญ:\n"
+                "1. แก้เฉพาะคำผิด ตัวอักษรเพี้ยน อักษรอาหรับ/อังกฤษที่ปนผิดที่ และคำหลอนซ้ำ ให้เป็นภาษาไทยที่ถูกต้องตามบริบทอิสลาม\n"
+                "2. ใช้การทับศัพท์อิสลามมาตรฐาน เช่น อัลลอฮ์, เราะซูล, ซุนนะฮ์, หะดีษ, อะกีดะฮ์, เตาฮีด, บิดอะฮ์, ฟิกฮ์, สะลัฟ, ศอฮาบะฮ์, บนู่อิสรออีล, อิบนุตัยมียะฮ์\n"
+                "3. ห้ามย่อ ห้ามรวมบรรทัด และห้ามตัดบรรทัดทิ้ง ต้องส่งคืนครบทุกหมายเลขในรูปแบบเดิมเป๊ะๆ คือ:\n"
+                "[หมายเลข] ข้อความที่แก้แล้ว\n"
+                "4. ตอบเฉพาะบรรทัด [หมายเลข] ข้อความ เท่านั้น ห้ามอธิบายเพิ่มเติม\n\n"
+                + "\n".join(lines)
+            )
 
         resp_text = None
         for model_name in proofread_models:
@@ -334,7 +349,7 @@ def proofread_transcript_with_gemini(transcript, gemini_client, progress=None, t
 
     return cleaned
 
-def transcribe_with_groq(audio_path, groq_api_key, temp_dir, progress=None, task_id=None):
+def transcribe_with_groq(audio_path, groq_api_key, temp_dir, progress=None, task_id=None, language="th"):
     """Primary: Transcribe using Groq Whisper.
 
     Short files are sent directly after light size checks. Long files are split first,
@@ -359,7 +374,7 @@ def transcribe_with_groq(audio_path, groq_api_key, temp_dir, progress=None, task
         if progress and task_id:
             progress.update(task_id, description="[groq]Transcribing...[/groq]")
         try:
-            transcript = transcribe_with_groq_direct(send_path, groq_api_key, progress, task_id)
+            transcript = transcribe_with_groq_direct(send_path, groq_api_key, progress, task_id, language=language)
             if progress and task_id:
                 progress.update(task_id, completed=100,
                                  description=f"[success]Groq Done ({len(transcript)} segs)[/success]")
@@ -407,7 +422,7 @@ def transcribe_with_groq(audio_path, groq_api_key, temp_dir, progress=None, task
 
             send_chunk_path = compress_for_groq(chunk_path, temp_dir)
             chunk_audio_infos.append(dict(LAST_AUDIO_PROCESSING_INFO))
-            chunk_transcript = transcribe_with_groq_direct(send_chunk_path, groq_api_key, progress, task_id)
+            chunk_transcript = transcribe_with_groq_direct(send_chunk_path, groq_api_key, progress, task_id, language=language)
 
             offset = idx * chunk_time
             for seg in chunk_transcript:
@@ -563,6 +578,9 @@ def main():
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--no-cookies", action="store_true", help="Ignore local cookies.txt (recommended for residential/home IP)")
     parser.add_argument("--reverse", action="store_true", help="Process videos in reverse order (oldest first) so 2 machines never collide")
+    parser.add_argument("--video-id", default="", help="Comma-separated YouTube video IDs to transcribe/re-transcribe")
+    parser.add_argument("--from-queue", default="", help="Path to retranscribe_queue.json generated by audit_gibberish_transcripts.py")
+    parser.add_argument("--force", action="store_true", help="Force re-transcribe even if already in DB (resets stale QA/drafts)")
     args = parser.parse_args()
 
     groq_api_key = os.environ.get("GROQ_API_KEY")
@@ -595,7 +613,19 @@ def main():
 
     # ── Fetch videos ──
     with console.status("[cyan]📡 Fetching video list from YouTube...[/cyan]"):
-        missing_videos = get_missing_videos(args.channel)
+        if args.video_id:
+            target_ids = [x.strip() for x in args.video_id.split(",") if x.strip()]
+            missing_videos = [{"id": vid, "title": f"Video {vid}"} for vid in target_ids]
+        elif args.from_queue:
+            with open(args.from_queue, "r", encoding="utf-8") as qf:
+                qdata = json.load(qf)
+            qitems = qdata.get("items", qdata) if isinstance(qdata, dict) else qdata
+            missing_videos = [
+                {"id": it["video_id"], "title": it.get("title") or f"Video {it['video_id']}"}
+                for it in qitems if it.get("video_id")
+            ]
+        else:
+            missing_videos = get_missing_videos(args.channel)
         if args.reverse:
             missing_videos = list(reversed(missing_videos))
         if args.limit > 0:
@@ -796,7 +826,13 @@ def main():
             if groq_api_key:
                 try:
                     t0 = time.time()
-                    transcript = transcribe_with_groq(audio_path, groq_api_key, temp_audio_dir, progress, status_task)
+                    import re as _re_lang
+                    _is_foreign = bool(
+                        _re_lang.search(r"ตอบโดย\s*(ชัยค์|เชค)|ชัยค์อุษมาน|เชคอุษมาน|อัลเคาะมีส|【มีซับไทย】|【ซับไทย】|\[?\s*arabic[\s\-/]*(eng|english)?\s*\]?|อาหรับล้วน|english\s+only|ดร\.ซากิร|zakir\s+naik|ดร\.ซามี", title or "", _re_lang.IGNORECASE)
+                        and not _re_lang.search(r"อ\.\s*[ก-ฮ]|อาจารย์|ฟารีด|ชารีฟ|อามีน|มุสตอฟา|อาลี|ยะห์ยา|คอลิด|อับดุลฮากีม|ซิดดีก|มุรีด|ริฎอ", title or "", _re_lang.IGNORECASE)
+                    )
+                    whisper_lang = "auto" if _is_foreign else "th"
+                    transcript = transcribe_with_groq(audio_path, groq_api_key, temp_audio_dir, progress, status_task, language=whisper_lang)
                     elapsed = time.time() - t0
                     used_engine = "Groq"
                     quality_audio_info = dict(LAST_AUDIO_PROCESSING_INFO)
@@ -835,10 +871,16 @@ def main():
                         pass
                 continue
 
-            # ── Step 2.5: Gemini Proofread (clean Whisper typos / script-mixing) ──
+            # ── Step 2.5: Gemini Proofread / Translate (clean Whisper typos / translate foreign audio) ──
             if transcript and used_engine == "Groq" and gemini_client:
                 try:
-                    transcript = proofread_transcript_with_gemini(transcript, gemini_client, progress, status_task)
+                    transcript = proofread_transcript_with_gemini(
+                        transcript,
+                        gemini_client,
+                        progress,
+                        status_task,
+                        translate_to_thai=(whisper_lang == "auto"),
+                    )
                 except Exception as pe:
                     progress.console.print(f"  [yellow]⚠️ Proofread skipped: {str(pe)[:80]}[/yellow]")
 
@@ -848,6 +890,17 @@ def main():
                 db_manager.set_document("transcripts", vid, transcript)
                 from backend.utils.youtube import save_transcript_to_sqlite
                 save_transcript_to_sqlite(vid, transcript)
+                if args.force or args.video_id or args.from_queue:
+                    try:
+                        from backend.utils.search_db import get_db_client
+                        c_reset = get_db_client()
+                        c_reset.batch([
+                            ("DELETE FROM repaired_videos WHERE video_id = ?", [vid]),
+                            ("DELETE FROM book_drafts WHERE video_id = ? AND status != 'reviewed'", [vid]),
+                        ])
+                        c_reset.close()
+                    except Exception:
+                        pass
                 progress.update(status_task, description=f"[green]🎉 Saved ({used_engine})[/green]")
                 progress.console.print(f"  [green]✅ Success ({used_engine})[/green]")
 
