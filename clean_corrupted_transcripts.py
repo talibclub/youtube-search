@@ -139,28 +139,29 @@ class MultiKeyProofreader:
                         continue
                     print(f"  [Gemini {gm}] {msg[:80]}")
 
-        # 2. Try Groq key pool (free, ultra-fast llama-3.3-70b-versatile)
+        # 2. Try Groq key pool (free, ultra-fast qwen/qwen3.8-27b -> openai/gpt-oss-120b)
         for _ in range(len(self.groq_keys)):
             gkey = self.groq_keys[self.q_idx % len(self.groq_keys)]
             self.q_idx += 1
-            try:
-                resp = requests.post(
-                    "https://api.groq.com/openai/v1/chat/completions",
-                    headers={"Authorization": f"Bearer {gkey}", "Content-Type": "application/json"},
-                    json={
-                        "model": "llama-3.3-70b-versatile",
-                        "messages": [{"role": "user", "content": prompt}],
-                        "response_format": {"type": "json_object"},
-                        "temperature": 0.1,
-                    },
-                    timeout=60,
-                )
-                if resp.status_code == 200:
-                    return json.loads(resp.json()["choices"][0]["message"]["content"])
-                if resp.status_code != 429:
-                    print(f"  [Groq HTTP {resp.status_code}] {resp.text[:90]}")
-            except Exception as ge:
-                print(f"  [Groq err] {str(ge)[:80]}")
+            for qm in ("qwen/qwen3.8-27b", "openai/gpt-oss-120b"):
+                try:
+                    resp = requests.post(
+                        "https://api.groq.com/openai/v1/chat/completions",
+                        headers={"Authorization": f"Bearer {gkey}", "Content-Type": "application/json"},
+                        json={
+                            "model": qm,
+                            "messages": [{"role": "user", "content": prompt}],
+                            "response_format": {"type": "json_object"},
+                            "temperature": 0.1,
+                        },
+                        timeout=60,
+                    )
+                    if resp.status_code == 200:
+                        return json.loads(resp.json()["choices"][0]["message"]["content"])
+                    if resp.status_code not in (404, 429):
+                        print(f"  [Groq {qm} HTTP {resp.status_code}] {resp.text[:90]}")
+                except Exception as ge:
+                    print(f"  [Groq {qm} err] {str(ge)[:80]}")
 
         # 3. Optional DeepSeek fallback
         if self.deepseek_key:
@@ -233,10 +234,13 @@ def main():
 
         target_idx = bad_idx if args.full else sorted({j for i in bad_idx for j in range(max(0, i - 1), min(len(segs), i + 2))})
         updates = []
+        any_api_ok = False
         for k in range(0, len(target_idx), 50):
             chunk_idx = target_idx[k : k + 50]
             lines_map = {str(pos): segs[orig][1] for pos, orig in enumerate(chunk_idx)}
             fixed_map = proofreader.proofread_lines(lines_map)
+            if fixed_map:
+                any_api_ok = True
             for pos, orig in enumerate(chunk_idx):
                 new_txt = (fixed_map.get(str(pos)) or "").strip()
                 old_rowid, old_txt = segs[orig]
@@ -253,8 +257,10 @@ def main():
             repaired_vids += 1
             total_lines_fixed += len(updates)
             print(f"[{repaired_vids}/{args.limit}] Fixed {vid}: {len(updates)}/{len(segs)} lines | total_fixed={total_lines_fixed} ({(time.time()-t_all)/60:.1f}m)")
-        else:
+        elif any_api_ok:
             db.exec([("INSERT OR REPLACE INTO repaired_videos (video_id, lines_fixed) VALUES (?, ?)", [vid, 0])])
+        else:
+            print(f"  [SKIP-NOT-MARKED] {vid}: all AI providers failed/rate-limited; leaving unchecked for retry.")
 
     print(f"FINISHED! Repaired {repaired_vids} videos ({total_lines_fixed} lines) in {(time.time()-t_all)/60:.1f} min")
 
