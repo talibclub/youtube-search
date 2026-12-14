@@ -50,6 +50,7 @@ interface StatsData {
   transcribed_ids: string[];
   book_draft_count?: number;
   embedded_count?: number;
+  repaired_count?: number;
   total_segments?: number;
   db_mode?: string;
 }
@@ -1345,6 +1346,7 @@ export function App() {
             {(() => {
               const draftCount = stats?.book_draft_count ?? 0;
               const embCount = stats?.embedded_count ?? 0;
+              const repairedCount = stats?.repaired_count ?? 0;
               const segCount = stats?.total_segments ?? 0;
 
               const ccRemain = Math.max(0, videos.length - transcribedCount);
@@ -1356,6 +1358,9 @@ export function App() {
 
               const embPct = transcribedCount > 0 ? Math.min(100, (embCount / transcribedCount) * 100) : 0;
               const embRemain = Math.max(0, transcribedCount - embCount);
+
+              const repairedPct = transcribedCount > 0 ? Math.min(100, (repairedCount / transcribedCount) * 100) : 0;
+              const repairedRemain = Math.max(0, transcribedCount - repairedCount);
 
               return (
                 <div style={{ display: "flex", flexDirection: "column", gap: "0.9rem" }}>
@@ -1407,6 +1412,23 @@ export function App() {
                       {embRemain > 0
                         ? `เหลืออีก ${embRemain.toLocaleString()} คลิปที่ยังไม่ได้สร้าง Vector Embedding • ประโยคซับทั้งหมดในระบบ: ${segCount.toLocaleString()} บรรทัด`
                         : `สร้าง Vector ครบแล้ว • ประโยคซับทั้งหมดในระบบ: ${segCount.toLocaleString()} บรรทัด`}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.84rem", marginBottom: "0.25rem" }}>
+                      <span>4. ตรวจแก้คำเพี้ยนในสคริปต์ (Transcript QA / Proofread)</span>
+                      <span style={{ fontWeight: 600 }}>
+                        {repairedCount.toLocaleString()} / {transcribedCount.toLocaleString()} คลิป ({repairedPct.toFixed(1)}%)
+                      </span>
+                    </div>
+                    <div className="progress-track">
+                      <div className="progress-fill" style={{ width: `${repairedPct}%`, background: "#f59e0b" }} />
+                    </div>
+                    <div style={{ fontSize: "0.76rem", color: "var(--text-muted)", marginTop: "0.2rem" }}>
+                      {repairedRemain > 0
+                        ? `เหลืออีก ${repairedRemain.toLocaleString()} คลิปที่รอตรวจแก้คำศัพท์ศาสนา/ดุอาอ์ในสคริปต์ตามเวลา`
+                        : "ตรวจแก้คำเพี้ยนในสคริปต์ครบทุกคลิปแล้ว!"}
                     </div>
                   </div>
                 </div>

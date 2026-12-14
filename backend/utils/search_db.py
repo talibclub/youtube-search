@@ -59,6 +59,11 @@ def ensure_tables(client):
                 draft_text TEXT,
                 status TEXT DEFAULT 'draft',
                 updated_at REAL
+            )""",
+            """CREATE TABLE IF NOT EXISTS repaired_videos (
+                video_id TEXT PRIMARY KEY,
+                lines_fixed INTEGER DEFAULT 0,
+                repaired_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )"""
         ])
         
@@ -420,6 +425,13 @@ def get_db_stats(force_refresh: bool = False) -> Dict[str, Any]:
         except Exception:
             pass
 
+        repaired_count = 0
+        try:
+            rs_rep = client.execute("SELECT COUNT(*) FROM repaired_videos")
+            repaired_count = rs_rep.rows[0][0]
+        except Exception:
+            pass
+
         # Avoid full-table scan on transcripts (~700k+ rows = massive Turso Row Reads per call)
         total_segments = 0
         
@@ -432,6 +444,7 @@ def get_db_stats(force_refresh: bool = False) -> Dict[str, Any]:
             "transcribed_ids": transcribed_ids,
             "book_draft_count": book_draft_count,
             "embedded_count": embedded_count,
+            "repaired_count": repaired_count,
             "total_segments": total_segments,
             "db_mode": "turso_cloud" if (db_url and "turso.io" in db_url) else "local_sqlite",
         }
@@ -534,6 +547,11 @@ def get_book_draft(video_id: str):
                 draft_text TEXT,
                 status TEXT DEFAULT 'draft',
                 updated_at REAL
+            )""",
+            """CREATE TABLE IF NOT EXISTS repaired_videos (
+                video_id TEXT PRIMARY KEY,
+                lines_fixed INTEGER DEFAULT 0,
+                repaired_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )"""
         )
         rs = client.execute(
@@ -634,6 +652,11 @@ def get_polished_draft_ids() -> set:
                 draft_text TEXT,
                 status TEXT DEFAULT 'draft',
                 updated_at REAL
+            )""",
+            """CREATE TABLE IF NOT EXISTS repaired_videos (
+                video_id TEXT PRIMARY KEY,
+                lines_fixed INTEGER DEFAULT 0,
+                repaired_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )"""
         )
         rs = client.execute("SELECT video_id FROM book_drafts")
