@@ -291,10 +291,19 @@ def save_transcript_to_sqlite(video_id: str, transcript: list, generate_embeddin
         client = get_db_client()
         queries = []
         
-        # Clear existing records for this video to prevent duplicates
-        queries.append(libsql_client.Statement("DELETE FROM transcripts WHERE video_id = ?", [video_id]))
-        queries.append(libsql_client.Statement("DELETE FROM transcripts_fts WHERE video_id = ?", [video_id]))
-        if generate_embeddings:
+        # Check primary-key helper table (1 row read!) before issuing expensive FTS DELETE (1.67M rows read)
+        already_exists = False
+        try:
+            exists_rs = client.execute("SELECT 1 FROM transcribed_videos WHERE video_id = ? LIMIT 1", [video_id])
+            already_exists = bool(exists_rs.rows)
+        except Exception:
+            already_exists = True
+
+        # Only clear existing records when updating an already-stored video (saves 1.67M Turso rows read per new video!)
+        if already_exists:
+            queries.append(libsql_client.Statement("DELETE FROM transcripts WHERE video_id = ?", [video_id]))
+            queries.append(libsql_client.Statement("DELETE FROM transcripts_fts WHERE video_id = ?", [video_id]))
+        if generate_embeddings and already_exists:
             # Only clear embeddings when this run will regenerate them.
             try:
                 client.execute("DELETE FROM transcript_embeddings WHERE video_id = ?", [video_id])
