@@ -3,7 +3,7 @@
 param(
     [int]$EmbedLimit = 0,
     [int]$TranscribeLimit = 40,
-    [int]$RepairLimit = 200,
+    [int]$RepairLimit = 0,
     [int]$PolishLimit = 20
 )
 
@@ -45,9 +45,13 @@ try {
     "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] [2/4] CC Transcription (--no-cookies --reverse --limit $TranscribeLimit)" | Out-File -Append -FilePath $LogFile -Encoding utf8
     python -u generate_ai_cc_dashboard.py --no-cookies --reverse --limit $TranscribeLimit 2>&1 | Out-File -Append -FilePath $LogFile -Encoding utf8
 
-    # Step 3: Transcript QA Repair (Reverse Order, 6 Parallel Workers)
-    "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] [3/4] Transcript QA Repair (--limit $RepairLimit --workers 6 --reverse)" | Out-File -Append -FilePath $LogFile -Encoding utf8
-    python -u clean_corrupted_transcripts.py --limit $RepairLimit --workers 6 --reverse 2>&1 | Out-File -Append -FilePath $LogFile -Encoding utf8
+    # Step 3: Transcript QA Repair (Paused when RepairLimit <= 0 until Bar 5 re-transcription finishes)
+    if ($RepairLimit -gt 0) {
+        "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] [3/4] Transcript QA Repair (--limit $RepairLimit --workers 6 --reverse)" | Out-File -Append -FilePath $LogFile -Encoding utf8
+        python -u clean_corrupted_transcripts.py --limit $RepairLimit --workers 6 --reverse 2>&1 | Out-File -Append -FilePath $LogFile -Encoding utf8
+    } else {
+        "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] [3/4] Transcript QA Repair paused (RepairLimit=0; waiting for Bar 5 re-transcription)" | Out-File -Append -FilePath $LogFile -Encoding utf8
+    }
 
     # Step 4: Unabridged Book-Draft Polishing (Reverse Order, 4 Parallel Workers)
     "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] [4/4] Unabridged Book Polish (--reverse --limit $PolishLimit --workers 4)" | Out-File -Append -FilePath $LogFile -Encoding utf8

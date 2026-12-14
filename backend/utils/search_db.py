@@ -64,6 +64,12 @@ def ensure_tables(client):
                 video_id TEXT PRIMARY KEY,
                 lines_fixed INTEGER DEFAULT 0,
                 repaired_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )""",
+            """CREATE TABLE IF NOT EXISTS retranscribe_audit (
+                video_id TEXT PRIMARY KEY,
+                status TEXT DEFAULT 'pending',
+                reason TEXT,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )"""
         ])
         
@@ -434,6 +440,23 @@ def get_db_stats(force_refresh: bool = False) -> Dict[str, Any]:
         except Exception:
             pass
 
+        retranscribe_total = 0
+        retranscribe_done = 0
+        retranscribe_done_ids = []
+        retranscribe_pending_ids = []
+        try:
+            rs_rt = client.execute("SELECT video_id, status FROM retranscribe_audit")
+            for r in rs_rt.rows:
+                vid_r, st_r = r[0], r[1]
+                if st_r == "done":
+                    retranscribe_done_ids.append(vid_r)
+                else:
+                    retranscribe_pending_ids.append(vid_r)
+            retranscribe_done = len(retranscribe_done_ids)
+            retranscribe_total = retranscribe_done + len(retranscribe_pending_ids)
+        except Exception:
+            pass
+
         # Avoid full-table scan on transcripts (~700k+ rows = massive Turso Row Reads per call)
         total_segments = 0
         
@@ -448,6 +471,10 @@ def get_db_stats(force_refresh: bool = False) -> Dict[str, Any]:
             "embedded_count": embedded_count,
             "repaired_count": repaired_count,
             "repaired_ids": repaired_ids,
+            "retranscribe_total": retranscribe_total,
+            "retranscribe_done": retranscribe_done,
+            "retranscribe_done_ids": retranscribe_done_ids,
+            "retranscribe_pending_ids": retranscribe_pending_ids,
             "total_segments": total_segments,
             "db_mode": "turso_cloud" if (db_url and "turso.io" in db_url) else "local_sqlite",
         }
@@ -555,6 +582,12 @@ def get_book_draft(video_id: str):
                 video_id TEXT PRIMARY KEY,
                 lines_fixed INTEGER DEFAULT 0,
                 repaired_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )""",
+            """CREATE TABLE IF NOT EXISTS retranscribe_audit (
+                video_id TEXT PRIMARY KEY,
+                status TEXT DEFAULT 'pending',
+                reason TEXT,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )"""
         )
         rs = client.execute(
@@ -660,6 +693,12 @@ def get_polished_draft_ids() -> set:
                 video_id TEXT PRIMARY KEY,
                 lines_fixed INTEGER DEFAULT 0,
                 repaired_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )""",
+            """CREATE TABLE IF NOT EXISTS retranscribe_audit (
+                video_id TEXT PRIMARY KEY,
+                status TEXT DEFAULT 'pending',
+                reason TEXT,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )"""
         )
         rs = client.execute("SELECT video_id FROM book_drafts")

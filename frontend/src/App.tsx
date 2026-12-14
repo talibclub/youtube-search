@@ -52,6 +52,10 @@ interface StatsData {
   embedded_count?: number;
   repaired_count?: number;
   repaired_ids?: string[];
+  retranscribe_total?: number;
+  retranscribe_done?: number;
+  retranscribe_done_ids?: string[];
+  retranscribe_pending_ids?: string[];
   total_segments?: number;
   db_mode?: string;
 }
@@ -694,6 +698,8 @@ export function App() {
 
   const transcribedSet = new Set(stats?.transcribed_ids || []);
   const repairedSet = new Set(stats?.repaired_ids || []);
+  const retranscribeDoneSet = new Set(stats?.retranscribe_done_ids || []);
+  const retranscribePendingSet = new Set(stats?.retranscribe_pending_ids || []);
   const transcribedCount = stats?.transcribed_count || 0;
   const repairedTotalCount = stats?.repaired_count ?? repairedSet.size;
   const pendingCount = Math.max(0, videos.length - transcribedCount);
@@ -1365,6 +1371,11 @@ export function App() {
               const repairedPct = transcribedCount > 0 ? Math.min(100, (repairedCount / transcribedCount) * 100) : 0;
               const repairedRemain = Math.max(0, transcribedCount - repairedCount);
 
+              const retranscribeTotal = videos.length;
+              const retranscribeDone = stats?.retranscribe_done ?? 0;
+              const retranscribePct = retranscribeTotal > 0 ? Math.min(100, (retranscribeDone / retranscribeTotal) * 100) : 0;
+              const retranscribeRemain = Math.max(0, retranscribeTotal - retranscribeDone);
+
               return (
                 <div style={{ display: "flex", flexDirection: "column", gap: "0.9rem" }}>
                   <div>
@@ -1432,6 +1443,23 @@ export function App() {
                       {repairedRemain > 0
                         ? `เหลืออีก ${repairedRemain.toLocaleString()} คลิปที่รอตรวจแก้คำศัพท์ศาสนา/ดุอาอ์ในสคริปต์ตามเวลา`
                         : "ตรวจแก้คำเพี้ยนในสคริปต์ครบทุกคลิปแล้ว!"}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.84rem", marginBottom: "0.25rem" }}>
+                      <span>5. ถอดเสียงใหม่ (คลิปภาษาอื่น / สคริปต์ไม่ตรง)</span>
+                      <span style={{ fontWeight: 600 }}>
+                        {retranscribeDone.toLocaleString()} / {retranscribeTotal.toLocaleString()} คลิป ({retranscribePct.toFixed(1)}%)
+                      </span>
+                    </div>
+                    <div className="progress-track">
+                      <div className="progress-fill" style={{ width: `${retranscribePct}%`, background: "#ec4899" }} />
+                    </div>
+                    <div style={{ fontSize: "0.76rem", color: "var(--text-muted)", marginTop: "0.2rem" }}>
+                      {retranscribeRemain > 0
+                        ? `เหลืออีก ${retranscribeRemain.toLocaleString()} คลิปที่รอตรวจและถอดเสียงใหม่แบบรองรับหลายภาษา (ไทย+อาหรับตรงเสียงจริง) ก่อนรันตรวจคำผิดรอบสุดท้าย`
+                        : "ตรวจและถอดเสียงใหม่ครบทุกคลิปทั้งช่องแล้ว!"}
                     </div>
                   </div>
                 </div>
@@ -1523,14 +1551,28 @@ export function App() {
                           ) : isDone ? (
                             <>
                               <span className="pill-status done">พร้อมค้นหา</span>
-                              {isRepaired && (
+                              {retranscribePendingSet.has(video.id) ? (
+                                <span
+                                  className="pill-status running"
+                                  title="คลิปนี้อยู่ในคิวถอดเสียงใหม่ (เสียงภาษาอื่นหรือสคริปต์ไม่ตรง)"
+                                >
+                                  รอถอดเสียงใหม่
+                                </span>
+                              ) : retranscribeDoneSet.has(video.id) ? (
+                                <span
+                                  className="pill-status repaired"
+                                  title="คลิปนี้ถอดเสียงใหม่จากไฟล์เสียงจริงแล้ว"
+                                >
+                                  ✓ ถอดเสียงใหม่แล้ว
+                                </span>
+                              ) : isRepaired ? (
                                 <span
                                   className="pill-status repaired"
                                   title="ผ่านการตรวจแก้คำผิดในสคริปต์ตามเวลาแล้ว"
                                 >
                                   ✓ แก้คำผิดแล้ว
                                 </span>
-                              )}
+                              ) : null}
                             </>
                           ) : (
                             <span className="pill-status pending">รอถอดความ</span>
