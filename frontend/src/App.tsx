@@ -51,6 +51,7 @@ interface StatsData {
   book_draft_count?: number;
   embedded_count?: number;
   repaired_count?: number;
+  repaired_ids?: string[];
   total_segments?: number;
   db_mode?: string;
 }
@@ -156,7 +157,7 @@ export function App() {
   const [statsLoading, setStatsLoading] = useState<boolean>(false);
   const [dashboardSearchText, setDashboardSearchText] = useState<string>("");
   const [transcriptionStatus, setTranscriptionStatus] = useState<TranscriptionStatus | null>(null);
-  const [filterType, setFilterType] = useState<"all" | "transcribed" | "pending">("all");
+  const [filterType, setFilterType] = useState<"all" | "transcribed" | "repaired" | "pending">("all");
   const [syncProgress, setSyncProgress] = useState<{
     current: number;
     total: number;
@@ -692,7 +693,9 @@ export function App() {
   );
 
   const transcribedSet = new Set(stats?.transcribed_ids || []);
+  const repairedSet = new Set(stats?.repaired_ids || []);
   const transcribedCount = stats?.transcribed_count || 0;
+  const repairedTotalCount = stats?.repaired_count ?? repairedSet.size;
   const pendingCount = Math.max(0, videos.length - transcribedCount);
   const progressPercent =
     videos.length > 0 ? Math.min(100, (transcribedCount / videos.length) * 100) : 0;
@@ -1466,6 +1469,13 @@ export function App() {
               </button>
               <button
                 type="button"
+                className={`filter-pill ${filterType === "repaired" ? "active" : ""}`}
+                onClick={() => setFilterType("repaired")}
+              >
+                แก้คำผิดแล้ว ✓ ({repairedTotalCount})
+              </button>
+              <button
+                type="button"
                 className={`filter-pill ${filterType === "pending" ? "active" : ""}`}
                 onClick={() => setFilterType("pending")}
               >
@@ -1482,12 +1492,14 @@ export function App() {
                   if (!matchesSearch) return false;
                   const isDone = transcribedSet.has(v.id);
                   if (filterType === "transcribed") return isDone;
+                  if (filterType === "repaired") return repairedSet.has(v.id);
                   if (filterType === "pending") return !isDone;
                   return true;
                 })
                 .slice(0, 100)
                 .map((video) => {
                   const isDone = transcribedSet.has(video.id);
+                  const isRepaired = repairedSet.has(video.id);
                   const isRunning =
                     transcriptionStatus?.status === "running" &&
                     transcriptionStatus?.current_video_id === video.id;
@@ -1509,7 +1521,17 @@ export function App() {
                           {isRunning ? (
                             <span className="pill-status running">กำลังถอดความ</span>
                           ) : isDone ? (
-                            <span className="pill-status done">พร้อมค้นหา</span>
+                            <>
+                              <span className="pill-status done">พร้อมค้นหา</span>
+                              {isRepaired && (
+                                <span
+                                  className="pill-status repaired"
+                                  title="ผ่านการตรวจแก้คำผิดในสคริปต์ตามเวลาแล้ว"
+                                >
+                                  ✓ แก้คำผิดแล้ว
+                                </span>
+                              )}
+                            </>
                           ) : (
                             <span className="pill-status pending">รอถอดความ</span>
                           )}
@@ -1550,24 +1572,43 @@ export function App() {
             </div>
 
             <div className="modal-toolbar">
-              <div className="mode-toggle" role="tablist">
-                <button
-                  type="button"
-                  className={`mode-btn ${modalView === "transcript" ? "active" : ""}`}
-                  onClick={() => setModalView("transcript")}
-                >
-                  สคริปต์ตามเวลา
-                </button>
-                <button
-                  type="button"
-                  className={`mode-btn ${modalView === "book" ? "active" : ""}`}
-                  onClick={() => {
-                    setModalView("book");
-                    if (!bookDraft && !bookDraftLoading) handleGenerateBookDraft("book");
-                  }}
-                >
-                  เรียบเรียงทำหนังสือ (AI)
-                </button>
+              <div style={{ display: "flex", alignItems: "center", gap: "0.55rem", flexWrap: "wrap" }}>
+                <div className="mode-toggle" role="tablist">
+                  <button
+                    type="button"
+                    className={`mode-btn ${modalView === "transcript" ? "active" : ""}`}
+                    onClick={() => setModalView("transcript")}
+                  >
+                    สคริปต์ตามเวลา
+                  </button>
+                  <button
+                    type="button"
+                    className={`mode-btn ${modalView === "book" ? "active" : ""}`}
+                    onClick={() => {
+                      setModalView("book");
+                      if (!bookDraft && !bookDraftLoading) handleGenerateBookDraft("book");
+                    }}
+                  >
+                    เรียบเรียงทำหนังสือ (AI)
+                  </button>
+                </div>
+                {modalView === "transcript" && (
+                  repairedSet.has(activeTranscriptVideoId) ? (
+                    <span
+                      className="pill-status repaired"
+                      title="สคริปต์ตามเวลาของคลิปนี้ผ่านการตรวจแก้คำผิดแล้ว"
+                    >
+                      ✓ ตรวจแก้คำผิดแล้ว
+                    </span>
+                  ) : (
+                    <span
+                      className="pill-status pending"
+                      title="สคริปต์ดิบจากการถอดเสียง ยังไม่ถึงคิวตรวจแก้คำผิด"
+                    >
+                      รอตรวจแก้คำผิด
+                    </span>
+                  )
+                )}
               </div>
 
               {modalView === "transcript" && fullTranscript.length > 0 && (

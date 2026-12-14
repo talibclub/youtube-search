@@ -1360,6 +1360,13 @@ body {
   color: var(--success);
 }
 
+.pill-status.repaired {
+  background: rgba(13, 148, 136, 0.12);
+  color: #0f766e;
+  border: 1px solid rgba(13, 148, 136, 0.28);
+  font-weight: 600;
+}
+
 .pill-status.pending {
   background: var(--surface-subtle);
   color: var(--text-muted);

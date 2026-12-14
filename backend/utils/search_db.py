@@ -426,9 +426,11 @@ def get_db_stats(force_refresh: bool = False) -> Dict[str, Any]:
             pass
 
         repaired_count = 0
+        repaired_ids = []
         try:
-            rs_rep = client.execute("SELECT COUNT(*) FROM repaired_videos")
-            repaired_count = rs_rep.rows[0][0]
+            rs_rep = client.execute("SELECT video_id FROM repaired_videos")
+            repaired_ids = [r[0] for r in rs_rep.rows]
+            repaired_count = len(repaired_ids)
         except Exception:
             pass
 
@@ -445,6 +447,7 @@ def get_db_stats(force_refresh: bool = False) -> Dict[str, Any]:
             "book_draft_count": book_draft_count,
             "embedded_count": embedded_count,
             "repaired_count": repaired_count,
+            "repaired_ids": repaired_ids,
             "total_segments": total_segments,
             "db_mode": "turso_cloud" if (db_url and "turso.io" in db_url) else "local_sqlite",
         }
