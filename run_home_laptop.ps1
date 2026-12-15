@@ -1,10 +1,10 @@
-# Assabiqoon Home Laptop Auto-Worker (Zero-Collision Reverse Mode)
+﻿# Assabiqoon Home Laptop Auto-Worker (Zero-Collision Reverse Mode)
 # Runs from OLDEST -> NEWEST so it never collides with Work PC (NEWEST -> OLDEST) or GitHub Actions.
 param(
     [int]$EmbedLimit = 0,
-    [int]$TranscribeLimit = 0,
-    [int]$RepairLimit = 400,
-    [int]$PolishLimit = 100
+    [int]$GeminiAudioLimit = 50,
+    [int]$RepairLimit = 0,
+    [int]$PolishLimit = 50
 )
 
 $ErrorActionPreference = "Continue"
@@ -41,12 +41,12 @@ try {
         "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] [1/4] Vector Embeddings skipped (EmbedLimit=0; delegated to Google Colab T4 GPU)" | Out-File -Append -FilePath $LogFile -Encoding utf8
     }
 
-    # Step 2: Optional Residential-IP CC Transcription (Skipped when TranscribeLimit <= 0; Colab Bar 5 handles all 3,447 clips)
-    if ($TranscribeLimit -gt 0) {
-        "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] [2/4] CC Transcription (--no-cookies --reverse --limit $TranscribeLimit)" | Out-File -Append -FilePath $LogFile -Encoding utf8
-        python -u generate_ai_cc_dashboard.py --no-cookies --reverse --limit $TranscribeLimit 2>&1 | Out-File -Append -FilePath $LogFile -Encoding utf8
+    # Step 2: Native Multilingual Audio Re-Transcription via Gemini 2.5 Flash (Bar 5 — Home IP, Zero 403, Thai+Arabic Perfect)
+    if ($GeminiAudioLimit -gt 0) {
+        "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] [2/4] Gemini 2.5 Flash Native Audio (--reverse --limit $GeminiAudioLimit --workers 3)" | Out-File -Append -FilePath $LogFile -Encoding utf8
+        python -u retranscribe_gemini_audio.py --reverse --limit $GeminiAudioLimit --workers 3 2>&1 | Out-File -Append -FilePath $LogFile -Encoding utf8
     } else {
-        "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] [2/4] Legacy CC Transcription skipped (TranscribeLimit=0; delegated to Colab Bar 5)" | Out-File -Append -FilePath $LogFile -Encoding utf8
+        "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] [2/4] Gemini Audio skipped (GeminiAudioLimit=0)" | Out-File -Append -FilePath $LogFile -Encoding utf8
     }
 
     # Step 3: Transcript QA Repair (Pipeline Mode: Full-Pass ALL lines on Bar 5 videos!)
