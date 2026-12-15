@@ -250,6 +250,9 @@ def parse_json_array(raw: str):
     return []
 
 
+_DL_SEM = threading.Semaphore(2)  # Max 2 concurrent YouTube downloads to avoid IP throttling
+
+
 def download_audio(vid: str, work_dir: str) -> str:
     os.makedirs(work_dir, exist_ok=True)
     out_tpl = os.path.join(work_dir, f"{vid}.%(ext)s")
@@ -260,33 +263,35 @@ def download_audio(vid: str, work_dir: str) -> str:
             pass
 
     base_opts = {
-        "format": "251/bestaudio[ext=webm]/bestaudio/best",
+        "format": "249/250/worstaudio[ext=webm]/worstaudio/bestaudio/best",
         "outtmpl": out_tpl,
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
+        "js_runtimes": {"node": {}},
         "rm_cachedir": True,
     }
     if FFMPEG_BIN and os.path.exists(FFMPEG_BIN):
         base_opts["ffmpeg_location"] = os.path.dirname(FFMPEG_BIN)
 
     tried_cookies = False
-    for use_cookies in (False, True):
-        opts = dict(base_opts)
-        if use_cookies:
-            if not os.path.exists("cookies.txt"):
-                break
-            opts["cookiefile"] = "cookies.txt"
-            tried_cookies = True
-        try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                ydl.download([f"https://www.youtube.com/watch?v={vid}"])
-            for fn in glob.glob(os.path.join(work_dir, f"{vid}.*")):
-                if not fn.endswith(".part"):
-                    return fn
-        except Exception as e:
-            if use_cookies or not os.path.exists("cookies.txt"):
-                raise RuntimeError(f"yt-dlp failed (cookies={tried_cookies}): {str(e)[:120]}")
+    with _DL_SEM:
+        for use_cookies in (False, True):
+            opts = dict(base_opts)
+            if use_cookies:
+                if not os.path.exists("cookies.txt"):
+                    break
+                opts["cookiefile"] = "cookies.txt"
+                tried_cookies = True
+            try:
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    ydl.download([f"https://www.youtube.com/watch?v={vid}"])
+                for fn in glob.glob(os.path.join(work_dir, f"{vid}.*")):
+                    if not fn.endswith(".part"):
+                        return fn
+            except Exception as e:
+                if use_cookies or not os.path.exists("cookies.txt"):
+                    raise RuntimeError(f"yt-dlp failed (cookies={tried_cookies}): {str(e)[:120]}")
     raise FileNotFoundError("Audio file not found after yt-dlp")
 
 
