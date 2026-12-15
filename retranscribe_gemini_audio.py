@@ -266,14 +266,20 @@ class _SilentLogger:
 
 def load_channel_videos():
     cache_dir = os.path.join("backend", "cache", "channel_videos")
+    best = []
     if os.path.isdir(cache_dir):
         for fn in os.listdir(cache_dir):
             if fn.endswith(".json.gz"):
-                with gzip.open(os.path.join(cache_dir, fn), "rt", encoding="utf-8") as f:
-                    data = json.load(f)
-                    vids = data.get("videos", data) if isinstance(data, dict) else data
-                    return [(v["id"], v.get("title", v["id"])) for v in vids if isinstance(v, dict) and v.get("id")]
-    return []
+                try:
+                    with gzip.open(os.path.join(cache_dir, fn), "rt", encoding="utf-8") as f:
+                        data = json.load(f)
+                        vids = data.get("videos", data) if isinstance(data, dict) else data
+                        parsed = [(v["id"], v.get("title", v["id"])) for v in vids if isinstance(v, dict) and v.get("id")]
+                        if len(parsed) > len(best):
+                            best = parsed
+                except Exception:
+                    pass
+    return best
 
 
 def download_and_split_mp3(vid: str, work_dir: str):
