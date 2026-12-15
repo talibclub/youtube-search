@@ -381,7 +381,7 @@ def main():
         if not all_vids:
             rs = db.exec(["SELECT video_id FROM transcribed_videos"])[0]["response"]["result"]["rows"]
             all_vids = [(r[0]["value"], r[0]["value"]) for r in rs]
-        done_rs = db.exec(["SELECT video_id FROM retranscribe_audit WHERE status = 'done'"])[0]["response"]["result"]["rows"]
+        done_rs = db.exec(["SELECT video_id FROM retranscribe_audit WHERE status = 'done' AND reason LIKE 'gemini_%'"])[0]["response"]["result"]["rows"]
         done_ids = {r[0]["value"] for r in done_rs}
         todo = [(vid, title) for vid, title in all_vids if vid not in done_ids]
         if args.reverse:
