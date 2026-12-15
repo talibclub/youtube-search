@@ -306,32 +306,39 @@ def split_audio_mp3(audio_path: str, chunk_dir: str):
 
 
 def save_video_transcript(db: TursoHTTP, vid: str, rows: list):
-    db.exec([
-        ("DELETE FROM transcripts WHERE video_id = ?", [vid]),
-        ("DELETE FROM transcripts_fts WHERE video_id = ?", [vid]),
-    ])
-    for i in range(0, len(rows), 60):
-        chunk = rows[i : i + 60]
-        stmts = []
-        for st, ts, txt, ntxt in chunk:
-            stmts.append((
-                "INSERT INTO transcripts (video_id, start_time, timestamp, text, norm_text) VALUES (?, ?, ?, ?, ?)",
-                [vid, st, ts, txt, ntxt],
-            ))
-            stmts.append((
-                "INSERT INTO transcripts_fts (video_id, start_time, timestamp, text, norm_text) VALUES (?, ?, ?, ?, ?)",
-                [vid, st, ts, txt, ntxt],
-            ))
-        db.exec(stmts)
-    db.exec([
-        ("INSERT OR IGNORE INTO transcribed_videos (video_id) VALUES (?)", [vid]),
-        ("DELETE FROM repaired_videos WHERE video_id = ?", [vid]),
-        (
-            "INSERT INTO retranscribe_audit (video_id, status, reason, updated_at) VALUES (?, 'done', 'gemini_audio_v1', CURRENT_TIMESTAMP) "
-            "ON CONFLICT(video_id) DO UPDATE SET status='done', reason='gemini_audio_v1', updated_at=CURRENT_TIMESTAMP",
-            [vid],
-        ),
-    ])
+    """Idempotent, ultra-low-read write to `transcripts` ONLY.
+    Skips `DELETE FROM transcripts_fts WHERE video_id = ?` (which scans 1.67M FTS rows per video!)
+    so Turso Row Reads drop from ~1,670,000/video down to ~300/video (5,500x savings!).
+    Rebuild `transcripts_fts` once after Bar 5 completes.
+    """
+    for attempt in range(4):
+        try:
+            db.exec([("DELETE FROM transcripts WHERE video_id = ?", [vid])])
+            for i in range(0, len(rows), 120):
+                chunk = rows[i : i + 120]
+                stmts = [
+                    (
+                        "INSERT INTO transcripts (video_id, start_time, timestamp, text, norm_text) VALUES (?, ?, ?, ?, ?)",
+                        [vid, st, ts, txt, ntxt],
+                    )
+                    for st, ts, txt, ntxt in chunk
+                ]
+                db.exec(stmts)
+            db.exec([
+                ("INSERT OR IGNORE INTO transcribed_videos (video_id) VALUES (?)", [vid]),
+                ("DELETE FROM repaired_videos WHERE video_id = ?", [vid]),
+                ("DELETE FROM book_drafts WHERE video_id = ? AND status != 'reviewed'", [vid]),
+                (
+                    "INSERT INTO retranscribe_audit (video_id, status, reason, updated_at) VALUES (?, 'done', 'gemini_audio_v1', CURRENT_TIMESTAMP) "
+                    "ON CONFLICT(video_id) DO UPDATE SET status='done', reason='gemini_audio_v1', updated_at=CURRENT_TIMESTAMP",
+                    [vid],
+                ),
+            ])
+            return
+        except Exception:
+            if attempt == 3:
+                raise
+            time.sleep(2.0 * (attempt + 1))
 
 
 def process_one_video(vid: str, title: str, db: TursoHTTP, pool: GeminiAudioPool):

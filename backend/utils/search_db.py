@@ -479,9 +479,9 @@ def get_db_stats(force_refresh: bool = False) -> Dict[str, Any]:
             "db_mode": "turso_cloud" if (db_url and "turso.io" in db_url) else "local_sqlite",
         }
         
-        # Cache for 30 minutes to minimize Turso Row Reads
+        # Cache for 60 minutes to minimize Turso Row Reads
         _stats_cache["data"] = result
-        _stats_cache["expires_at"] = time.time() + 1800
+        _stats_cache["expires_at"] = time.time() + 3600
         
         return result
     except Exception as e:
