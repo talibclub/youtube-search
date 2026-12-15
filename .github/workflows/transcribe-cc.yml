@@ -1,9 +1,9 @@
 name: Cloud Auto-Transcribe, Vector Search & Book Polish
 
 on:
-  schedule:
-    # รันต่อเนื่องแทบตลอด 24 ชม. (รอบละ ~5.5 ชม. ทุก 6 ชม.) แม้ปิดเครื่องคอมที่บ้าน!
-    - cron: '23 */6 * * *'
+  # Paused schedule while Native Gemini Audio CC transcription runs (prevents 4x Turso vector write-lock)
+  # schedule:
+  #   - cron: '23 */6 * * *'
   workflow_dispatch:
     inputs:
       embed_limit:

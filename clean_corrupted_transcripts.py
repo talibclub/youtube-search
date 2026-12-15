@@ -33,8 +33,8 @@ load_dotenv()
 
 if sys.platform == "win32":
     try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
     except Exception:
         pass
 
@@ -171,7 +171,7 @@ class MultiKeyProofreader:
         self.gemini_keys = load_key_pool("GEMINI_API_KEYS", "GEMINI_API_KEY")
         self.groq_keys = load_key_pool("GROQ_API_KEYS", "GROQ_API_KEY")
         self.deepseek_key = (os.environ.get("DEEPSEEK_API_KEY") or "").strip()
-        self.gemini_clients = [genai.Client(api_key=k) for k in self.gemini_keys]
+        self.gemini_clients = [genai.Client(api_key=k, http_options={"timeout": 60000}) for k in self.gemini_keys]
         self._lock = threading.Lock()
         self.g_idx = 0
         self.q_idx = 0
