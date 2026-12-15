@@ -49,10 +49,10 @@ try {
         "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] [2/4] Legacy CC Transcription skipped (TranscribeLimit=0; delegated to Colab Bar 5)" | Out-File -Append -FilePath $LogFile -Encoding utf8
     }
 
-    # Step 3: Transcript QA Repair (Pipeline Mode: ONLY videos already re-transcribed by Bar 5!)
+    # Step 3: Transcript QA Repair (Pipeline Mode: Full-Pass ALL lines on Bar 5 videos!)
     if ($RepairLimit -gt 0) {
-        "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] [3/4] Transcript QA Repair (--only-bar5-done --limit $RepairLimit --workers 6 --reverse)" | Out-File -Append -FilePath $LogFile -Encoding utf8
-        python -u clean_corrupted_transcripts.py --only-bar5-done --limit $RepairLimit --workers 6 --reverse 2>&1 | Out-File -Append -FilePath $LogFile -Encoding utf8
+        "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] [3/4] Transcript QA Repair (--only-bar5-done --full --limit $RepairLimit --workers 6 --reverse)" | Out-File -Append -FilePath $LogFile -Encoding utf8
+        python -u clean_corrupted_transcripts.py --only-bar5-done --full --limit $RepairLimit --workers 6 --reverse 2>&1 | Out-File -Append -FilePath $LogFile -Encoding utf8
     } else {
         "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] [3/4] Transcript QA Repair paused (RepairLimit=0)" | Out-File -Append -FilePath $LogFile -Encoding utf8
     }

@@ -75,9 +75,11 @@ def main():
 
     stats = get_db_stats(force_refresh=True)
     if args.only_bar5_done:
-        transcribed_ids = stats.get("retranscribe_done_ids") or []
+        bar5_ids = stats.get("retranscribe_done_ids") or []
+        repaired_set = set(stats.get("repaired_ids") or [])
+        transcribed_ids = [vid for vid in bar5_ids if vid in repaired_set]
         if not transcribed_ids:
-            print("[auto_polish] No Bar-5 re-transcribed videos ready yet. Waiting for Colab Bar 5.")
+            print("[auto_polish] No Bar-5 + AI-repaired videos ready yet. Waiting for Whisper Bar 5 -> Full-Pass Repair.")
             return
     else:
         transcribed_ids = stats.get("transcribed_ids") or []
