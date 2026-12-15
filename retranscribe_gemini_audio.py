@@ -263,7 +263,7 @@ def download_audio(vid: str, work_dir: str) -> str:
             pass
 
     base_opts = {
-        "format": "249/250/worstaudio[ext=webm]/worstaudio/bestaudio/best",
+        "format": "251/bestaudio[ext=webm]/bestaudio/best",
         "outtmpl": out_tpl,
         "quiet": True,
         "no_warnings": True,
