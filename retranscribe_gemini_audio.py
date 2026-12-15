@@ -250,7 +250,7 @@ def parse_json_array(raw: str):
     return []
 
 
-_DL_SEM = threading.Semaphore(2)  # Max 2 concurrent YouTube downloads to avoid IP throttling
+_DL_SEM = threading.Semaphore(6)  # Allow all 6 workers to download in parallel
 
 
 def download_audio(vid: str, work_dir: str) -> str:
@@ -269,6 +269,7 @@ def download_audio(vid: str, work_dir: str) -> str:
         "no_warnings": True,
         "noplaylist": True,
         "js_runtimes": {"node": {}},
+        "http_chunk_size": 10485760,  # 10 MB range chunks to bypass YouTube per-stream throttling
         "rm_cachedir": True,
     }
     if FFMPEG_BIN and os.path.exists(FFMPEG_BIN):
