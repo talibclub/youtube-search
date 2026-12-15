@@ -31,9 +31,9 @@
      ```powershell
      python -u generate_ai_cc_dashboard.py --no-cookies --reverse --limit 100
      ```
-   - **งานที่ 2 — ตรวจซ่อมคำเพี้ยนในสคริปต์ตามเวลา (ใช้ทั้ง 5 คีย์ Gemini + คีย์ Groq แบบคู่ขนาน 6 เธรด เร็วสุดๆ!):**
+   - **งานที่ 2 — ตรวจซ่อมคำเพี้ยนในสคริปต์ทุกบรรทัด (Full-Pass ใช้ทั้งคีย์ Gemini + คีย์ Groq แบบคู่ขนาน 6 เธรด เร็วสุดๆ!):**
      ```powershell
-     python -u clean_corrupted_transcripts.py --limit 800 --workers 6 --reverse
+     python -u clean_corrupted_transcripts.py --only-bar5-done --full --limit 800 --workers 6 --reverse
      ```
    - **งานที่ 3 — เกลาหนังสือฉบับเต็ม (Unabridged Chunk-by-chunk ไม่ย่อความ):**
      ```powershell

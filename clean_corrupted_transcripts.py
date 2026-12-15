@@ -199,19 +199,21 @@ class MultiKeyProofreader:
         numbered = "\n".join(f"{k}: {v}" for k, v in lines_map.items())
         prompt = (
             "คุณคือผู้เชี่ยวชาญตรวจแก้สคริปต์บรรยายศาสนาอิสลามภาษาไทย (แนวทางอะฮ์ลุสซุนนะฮ์ วัลญะมาอะฮ์ / สะลัฟ)\n"
-            "จงแก้เฉพาะคำที่ถอดเสียงเพี้ยนจาก Whisper / YouTube CC ให้ตรงกับคำบรรยายจริง โดยเฉพาะดุอาอ์และศัพท์อาหรับทับศัพท์ "
-            "(เช่น 'รับบิชรฮี ซอดฤี วะยักษิริ อัมฤี วันลุน อุกวะดังต่ำ มิลลิซาณี ยักษ์ กอหู เกาหู ลี อัลลอฮุม อาภิน' -> "
-            "'เราะบบิชเราะฮ์ลี ศ็อดรี วะยัสซิรลี อัมรี วะฮ์ลุล อุกดะตัม มิลลิซานี ยัฟเกาะฮู เกาลี อัลลอฮุมมะ อามีน', "
-            "'อัลลอฮีด' -> 'อัลลอฮุมมะ' หรือ 'เตาฮีด' ตามบริบท, 'อัลเลาะห์' -> 'อัลลอฮ์', 'เตาฮีต' -> 'เตาฮีด', 'ชีริก' -> 'ชิริก', 'อิมโฉน' -> 'อีหม่าน', 'กุรอาร์น' -> 'อัลกุรอาน')\n"
-            "ลบตัวอักษรเกาหลี/จีน/อังกฤษที่ปนหลอนในคำไทย (เช่น '나가id', 'ไental') และหากบรรทัดใดเป็นเสียงอ่านคุฏบะฮ์/ดุอาอ์ภาษาอาหรับที่เพี้ยนจนอ่านไม่ได้ความเลยและไม่สามารถเดาคำจริงได้ ให้แทนด้วย '[ช่วงอ่านคุฏบะฮ์/ดุอาอ์ภาษาอาหรับ]' แทนการแต่งคำมั่ว\n"
-            "หากบรรทัดใดถูกต้องอยู่แล้วให้คงเดิม ห้ามย่อความ ห้ามตัดประโยค และตอบกลับเป็น JSON object รูปแบบ {\"0\": \"ข้อความที่แก้แล้ว\", ...} เท่านั้น:\n\n"
+            "จงแก้คำที่ถอดเสียงเพี้ยนจาก Whisper ให้ถูกต้องตามคำบรรยายจริงทุกบรรทัด โดยคงลำดับและความหมายเดิมครบถ้วน:\n"
+            "1) แก้คำไทยที่สะกดเพี้ยนตามเสียงทุกคำให้เป็นภาษาไทยที่ถูกต้องตามบริบท (เช่น ซีสี่->ซีรีส์, สัทธา/สัตธา->ศรัทธา, เล่นลับ->เร้นลับ, โลกอาเคราะห์->โลกอาคิเราะฮ์, ควังโง่เข่า->ความโง่เขลา, เป็อ->เป็น, ระบู่->ระบุ, เชื่อเห็น->ชี้ให้เห็น, อันดุแรง->อันรุนแรง, กลัวกับไปแล้ว->กล่าวกันไปแล้ว, คลิกดี->คิดดี, สงอภัย->ทรงอภัย, บรรณวิชาการ->นักวิชาการ)\n"
+            "2) แก้ดุอาอ์และศัพท์อาหรับทับศัพท์ให้ตรงมาตรฐาน (เช่น อัลเลาะห์->อัลลอฮ์, สุภานะหูวะตาลา->ซุบฮานะฮูวะตะอาลา, ราภิมะฮูลล้า->เราะฮิมะฮุลลอฮ์, เตาฮีต->เตาฮีด, ชีริก->ชิริก, อิมโฉน->อีหม่าน, กุรอาร์น/อัลกุราฮ์->อัลกุรอาน, อสุนนะฮะ->อัสซุนนะฮ์, อิบนุกัย มัญเจาซียะ->อิบนุลก็อยยิม อัลเญาซียะฮ์, "
+            "'รับบิชรฮี ซอดฤี วะยักษิริ อัมฤี วันลุน อุกวะดังต่ำ มิลลิซาณี ยักษ์ กอหู เกาหู ลี อัลลอฮุม อาภิน' -> 'เราะบบิชเราะฮ์ลี ศ็อดรี วะยัสซิรลี อัมรี วะฮ์ลุล อุกดะตัม มิลลิซานี ยัฟเกาะฮู เกาลี อัลลอฮุมมะ อามีน', "
+            "บิสมิลลาฮิรรรภ์ ม่านิรธรรม->บิสมิลลาฮิรเราะห์มานิรเราะฮีม, อัสซามาริกุมว่ารحمตุลล๊อฮิ วอบริโรคาทุ->อัสสะลามุอะลัยกุม วะเราะห์มะตุลลอฮิ วะบะเราะกาตุฮ์)\n"
+            "3) ลบอักษรอาหรับ/เกาหลี/จีน/อังกฤษที่หลุดปนผิดที่กลางคำไทย (เช่น อิسลาม->อิสลาม, 나가id, ไental) แต่หากบรรทัดนั้นเป็นภาษาอาหรับหรืออังกฤษล้วนที่ถูกต้องอยู่แล้วให้คงเดิม\n"
+            "4) ห้ามลบหรือย่อประโยคบรรยายภาษาไทยที่ยังพออ่านจับใจความได้เด็ดขาด! ให้ใช้ '[ช่วงอ่านดุอาอ์/เสียงไม่ชัด]' เฉพาะท่อนที่เป็น Whisper วนพยางค์หลอนซ้ำๆ ไม่มีคำไทยที่มีความหมายเลย (เช่น 'โทษ โต โถ โจ โภ โน่ โล โห...') เท่านั้น\n"
+            "5) ห้ามย่อความ ห้ามตัดประโยค และตอบกลับเป็น JSON object รูปแบบ {\"0\": \"ข้อความที่แก้แล้ว\", ...} ครบทุกหมายเลขเท่านั้น:\n\n"
             + numbered
         )
 
-        # 1. Try Gemini pool
+        # 1. Try Gemini pool (rotate across all active Flash + Flash-Lite models to maximize free RPD per key!)
         for _ in range(len(self.gemini_clients)):
             client = self._next_gemini()
-            for gm in ("gemini-flash-latest", "gemini-2.5-flash", "gemini-2.0-flash"):
+            for gm in ("gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-latest", "gemini-2.5-flash"):
                 try:
                     resp = client.models.generate_content(
                         model=gm,
@@ -227,10 +229,10 @@ class MultiKeyProofreader:
                         continue
                     print(f"  [Gemini {gm}] {msg[:80]}")
 
-        # 2. Try Groq pool (qwen3.8-27b with json_object, then gpt-oss-120b WITHOUT strict json_object)
+        # 2. Try Groq pool (active free high-speed fallback models)
         for _ in range(len(self.groq_keys)):
             gkey = self._next_groq()
-            for qm, use_rf in (("qwen/qwen3.8-27b", True), ("openai/gpt-oss-120b", False)):
+            for qm, use_rf in (("qwen/qwen3.8-27b", True), ("openai/gpt-oss-120b", False), ("openai/gpt-oss-20b", False)):
                 try:
                     payload = {
                         "model": qm,
@@ -367,34 +369,64 @@ def process_one_video(vid: str, db: TursoHTTP, proofreader: MultiKeyProofreader,
         return (vid, len(bad_idx), len(segs), "dry_run")
 
     target_idx = bad_idx if full_mode else sorted({j for i in bad_idx for j in range(max(0, i - 1), min(len(working_segs), i + 2))})
-    ai_updates = []
-    any_api_ok = False
-    for k in range(0, len(target_idx), 50):
-        chunk_idx = target_idx[k : k + 50]
+
+    # Dynamic character-budget chunking (max 25 lines OR 5,000 chars) so both short 5s lines
+    # and long 30s Batched-Whisper lines always fit safely inside 8K JSON output limits!
+    chunks = []
+    cur_chunk = []
+    cur_chars = 0
+    for orig in target_idx:
+        line_len = len(working_segs[orig][1])
+        if cur_chunk and (len(cur_chunk) >= 25 or cur_chars + line_len > 5000):
+            chunks.append(cur_chunk)
+            cur_chunk = []
+            cur_chars = 0
+        cur_chunk.append(orig)
+        cur_chars += line_len
+    if cur_chunk:
+        chunks.append(cur_chunk)
+
+    # Save deterministic dictionary fixes immediately
+    if dict_updates:
+        for u in range(0, len(dict_updates), 50):
+            db.exec(dict_updates[u : u + 50])
+
+    total_ai_fixed = 0
+    chunks_ok = 0
+    chunks_failed = 0
+    for chunk_idx in chunks:
         lines_map = {str(pos): working_segs[orig][1] for pos, orig in enumerate(chunk_idx)}
         fixed_map = proofreader.proofread_lines(lines_map)
-        if fixed_map:
-            any_api_ok = True
+        if not fixed_map:
+            chunks_failed += 1
+            continue
+        chunks_ok += 1
+        chunk_updates = []
         for pos, orig in enumerate(chunk_idx):
             new_txt = (fixed_map.get(str(pos)) or "").strip()
             old_rowid, old_txt = working_segs[orig]
+            # Safety guard: prevent lazy LLM truncation of valid Thai lines (unless replacing Whisper loop/garble)
+            if new_txt and len(old_txt) > 80 and len(new_txt) < len(old_txt) * 0.35 and "[ช่วงอ่านดุอาอ์/เสียงไม่ชัด]" not in new_txt:
+                continue
             if new_txt and new_txt != old_txt:
-                ai_updates.append((
+                chunk_updates.append((
                     "UPDATE transcripts SET text = ?, norm_text = ? WHERE rowid = ?",
                     [new_txt, normalize_thai(new_txt), old_rowid],
                 ))
+        if chunk_updates:
+            for u in range(0, len(chunk_updates), 50):
+                db.exec(chunk_updates[u : u + 50])
+            total_ai_fixed += len(chunk_updates)
 
-    all_updates = dict_updates + ai_updates
-    if all_updates and any_api_ok:
-        for u in range(0, len(all_updates), 50):
-            db.exec(all_updates[u : u + 50])
-        db.exec([("INSERT OR REPLACE INTO repaired_videos (video_id, lines_fixed) VALUES (?, ?)", [vid, len(all_updates)])])
-        return (vid, len(all_updates), len(segs), "fixed")
-    elif any_api_ok:
-        db.exec([("INSERT OR REPLACE INTO repaired_videos (video_id, lines_fixed) VALUES (?, ?)", [vid, len(dict_updates)])])
-        return (vid, len(dict_updates), len(segs), "verified_ok")
+    total_fixed = len(dict_updates) + total_ai_fixed
+    if chunks_ok > 0 and chunks_failed == 0:
+        db.exec([("INSERT OR REPLACE INTO repaired_videos (video_id, lines_fixed) VALUES (?, ?)", [vid, total_fixed])])
+        return (vid, total_fixed, len(segs), "fixed" if total_fixed > 0 else "verified_ok")
+    elif chunks_ok > 0:
+        # Partial progress was saved to DB, but leave unchecked in repaired_videos so next run finishes remaining chunks
+        return (vid, total_fixed, len(segs), "partial_rate_limit")
     else:
-        return (vid, 0, len(segs), "rate_limited")
+        return (vid, len(dict_updates), len(segs), "rate_limited")
 
 
 def main():
@@ -448,8 +480,8 @@ def main():
                 if status in ("fixed", "clean_or_dict", "verified_ok"):
                     fixed_count += 1
                     print(f"[{done_idx}/{len(todo_vids)}] {status.upper()} {v}: {n_lines}/{n_segs} lines | total_lines={total_lines} ({(time.time()-t_all)/60:.1f}m)")
-                elif status == "rate_limited":
-                    print(f"[{done_idx}/{len(todo_vids)}] RATE_LIMIT {v} (left unchecked for retry)")
+                elif status in ("rate_limited", "partial_rate_limit"):
+                    print(f"[{done_idx}/{len(todo_vids)}] {status.upper()} {v} ({n_lines}/{n_segs} saved; left unchecked for retry)")
             except Exception as e:
                 print(f"[{done_idx}/{len(todo_vids)}] ERR {vid}: {str(e)[:100]}")
 
