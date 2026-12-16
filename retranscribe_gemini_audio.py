@@ -48,6 +48,7 @@ except Exception:
 
 CHUNK_SECONDS = 720  # 12 minutes per MP3 chunk (~2.8 MB inline bytes, ~23K audio tokens)
 TEMP_ROOT = os.path.join("backend", "cache", "temp_gemini_audio")
+DONE_CACHE_DIR = os.path.join("backend", "cache", "gemini_audio_done")
 GEMINI_MODELS = (
     "gemini-3.5-flash",
     "gemini-3.5-flash-lite",
@@ -111,7 +112,7 @@ class TursoHTTP:
             self._local.sess = s
         return self._local.sess
 
-    def exec(self, stmts, timeout=45):
+    def exec(self, stmts, timeout=20, max_tries=2):
         reqs = []
         for s in stmts:
             if isinstance(s, tuple):
@@ -128,7 +129,7 @@ class TursoHTTP:
             else:
                 reqs.append({"type": "execute", "stmt": {"sql": s}})
         reqs.append({"type": "close"})
-        for attempt in range(6):
+        for attempt in range(max_tries):
             try:
                 r = self._sess().post(self.url, json={"requests": reqs}, timeout=timeout)
                 r.raise_for_status()
@@ -141,7 +142,7 @@ class TursoHTTP:
                     raise RuntimeError(f"Turso SQL error: {err}")
                 return results
             except Exception:
-                if attempt == 5:
+                if attempt == max_tries - 1:
                     raise
                 time.sleep(2.0 + random.uniform(0.5, 2.0) * (attempt + 1))
 
@@ -250,7 +251,13 @@ def parse_json_array(raw: str):
     return []
 
 
+_DL_LOCK = threading.Lock()
+_LAST_DL_TS = 0.0
+_CONSECUTIVE_BOT_BLOCKS = 0
+
+
 def download_audio(vid: str, work_dir: str) -> str:
+    global _LAST_DL_TS, _CONSECUTIVE_BOT_BLOCKS
     os.makedirs(work_dir, exist_ok=True)
     out_tpl = os.path.join(work_dir, f"{vid}.%(ext)s")
     for fn in glob.glob(os.path.join(work_dir, f"{vid}.*")):
@@ -266,27 +273,46 @@ def download_audio(vid: str, work_dir: str) -> str:
         "no_warnings": True,
         "noplaylist": True,
         "rm_cachedir": True,
+        "sleep_interval_requests": 1,
+        "js_runtimes": {"node": {}},
+        "remote_components": ["ejs:github"],
     }
     if FFMPEG_BIN and os.path.exists(FFMPEG_BIN):
         base_opts["ffmpeg_location"] = os.path.dirname(FFMPEG_BIN)
 
-    tried_cookies = False
-    for use_cookies in (False, True):
-        opts = dict(base_opts)
-        if use_cookies:
-            if not os.path.exists("cookies.txt"):
-                break
-            opts["cookiefile"] = "cookies.txt"
-            tried_cookies = True
-        try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                ydl.download([f"https://www.youtube.com/watch?v={vid}"])
-            for fn in glob.glob(os.path.join(work_dir, f"{vid}.*")):
-                if not fn.endswith(".part"):
-                    return fn
-        except Exception as e:
-            if use_cookies or not os.path.exists("cookies.txt"):
-                raise RuntimeError(f"yt-dlp failed (cookies={tried_cookies}): {str(e)[:120]}")
+    # Serialize downloads with a gentle 5-8s gap so YouTube does NOT flag this IP as a bot!
+    with _DL_LOCK:
+        if _CONSECUTIVE_BOT_BLOCKS >= 3:
+            print(f"  [Throttle] 3 consecutive YouTube bot checks -> cooling down 90s...", flush=True)
+            time.sleep(90)
+            _CONSECUTIVE_BOT_BLOCKS = 0
+        gap = random.uniform(5.0, 8.0) - (time.time() - _LAST_DL_TS)
+        if gap > 0:
+            time.sleep(gap)
+
+        tried_cookies = False
+        # Try fresh cookies.txt FIRST (verified working!), fallback to no-cookies if needed
+        order = (True, False) if os.path.exists("cookies.txt") else (False,)
+        for idx_c, use_cookies in enumerate(order):
+            opts = dict(base_opts)
+            if use_cookies:
+                opts["cookiefile"] = "cookies.txt"
+                tried_cookies = True
+            try:
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    ydl.download([f"https://www.youtube.com/watch?v={vid}"])
+                _LAST_DL_TS = time.time()
+                for fn in glob.glob(os.path.join(work_dir, f"{vid}.*")):
+                    if not fn.endswith(".part"):
+                        _CONSECUTIVE_BOT_BLOCKS = 0
+                        return fn
+            except Exception as e:
+                err_s = str(e)
+                if "confirm you" in err_s.lower() or "bot" in err_s.lower():
+                    _CONSECUTIVE_BOT_BLOCKS += 1
+                if idx_c == len(order) - 1:
+                    _LAST_DL_TS = time.time()
+                    raise RuntimeError(f"yt-dlp failed (cookies={tried_cookies}): {err_s[:120]}")
     raise FileNotFoundError("Audio file not found after yt-dlp")
 
 
@@ -338,26 +364,37 @@ def process_one_video(vid: str, title: str, db: TursoHTTP, pool: GeminiAudioPool
     t0 = time.time()
     vid_dir = os.path.join(TEMP_ROOT, vid)
     chunk_dir = os.path.join(vid_dir, "chunks")
+    os.makedirs(DONE_CACHE_DIR, exist_ok=True)
+    cache_file = os.path.join(DONE_CACHE_DIR, f"{vid}.json")
+
+    # If already transcribed locally (e.g. previous Turso timeout), just push to Turso without re-calling Gemini!
+    if os.path.exists(cache_file):
+        try:
+            cached = json.load(open(cache_file, encoding="utf-8"))
+            rows = [tuple(x) for x in cached.get("rows", [])]
+            if rows:
+                save_video_transcript(db, vid, rows)
+                os.remove(cache_file)
+                return (vid, "ok", f"synced from local cache ({len(rows)} segs)", time.time() - t0)
+        except Exception as e:
+            return (vid, "failed", f"cache sync failed: {str(e)[:100]}", time.time() - t0)
+
     try:
         audio_path = download_audio(vid, vid_dir)
         chunks = split_audio_mp3(audio_path, chunk_dir)
         if not chunks:
             return (vid, "failed", "ffmpeg produced 0 chunks", time.time() - t0)
 
-        rows = []
-        used_models = set()
-        failed_chunks = 0
-        for c_idx, c_path in enumerate(chunks):
+        def _do_chunk(c_idx, c_path):
             offset = c_idx * CHUNK_SECONDS
             with open(c_path, "rb") as f:
                 mp3_bytes = f.read()
             if len(mp3_bytes) < 1000:
-                continue
+                return ([], "skip", True)
             items, used = pool.transcribe_chunk(mp3_bytes, title, c_idx, len(chunks))
             if not items:
-                failed_chunks += 1
-                continue
-            used_models.add(used)
+                return ([], used, False)
+            c_rows = []
             for it in items:
                 if not isinstance(it, dict):
                     continue
@@ -371,7 +408,23 @@ def process_one_video(vid: str, title: str, db: TursoHTTP, pool: GeminiAudioPool
                     local_s = 0.0
                 local_s = max(0.0, min(local_s, CHUNK_SECONDS + 30.0))
                 abs_s = round(offset + local_s, 2)
-                rows.append((abs_s, fmt_ts(abs_s), txt, normalize_thai(txt)))
+                c_rows.append((abs_s, fmt_ts(abs_s), txt, normalize_thai(txt)))
+            return (c_rows, used, True)
+
+        rows = []
+        used_models = set()
+        failed_chunks = 0
+        # Transcribe up to 3 chunks of the same video in parallel across our multi-key pool!
+        with ThreadPoolExecutor(max_workers=min(3, len(chunks))) as cpool:
+            cfuts = [cpool.submit(_do_chunk, i, p) for i, p in enumerate(chunks)]
+            for cf in cfuts:
+                c_rows, used, ok_c = cf.result()
+                if not ok_c:
+                    failed_chunks += 1
+                else:
+                    rows.extend(c_rows)
+                    if used != "skip":
+                        used_models.add(used)
 
         if failed_chunks > 0:
             return (vid, "rate_limited", f"{failed_chunks}/{len(chunks)} chunks failed", time.time() - t0)
@@ -379,8 +432,20 @@ def process_one_video(vid: str, title: str, db: TursoHTTP, pool: GeminiAudioPool
             return (vid, "failed", "0 transcript lines returned", time.time() - t0)
 
         rows.sort(key=lambda x: x[0])
-        save_video_transcript(db, vid, rows)
-        return (vid, "ok", f"{len(chunks)} chunks, {len(rows)} segs ({','.join(sorted(used_models)[:2])})", time.time() - t0)
+        # Save locally FIRST so Gemini work is NEVER lost even if Turso has a write-lock
+        with open(cache_file, "w", encoding="utf-8") as cf:
+            json.dump({"video_id": vid, "title": title, "rows": rows}, cf, ensure_ascii=False)
+
+        try:
+            save_video_transcript(db, vid, rows)
+            try:
+                os.remove(cache_file)
+            except Exception:
+                pass
+            return (vid, "ok", f"{len(chunks)} chunks, {len(rows)} segs ({','.join(sorted(used_models)[:2])}) [Turso]", time.time() - t0)
+        except Exception:
+            # Turso is temporarily write-locked (e.g. Vector backfill) — keep safely in local cache & move on!
+            return (vid, "ok", f"{len(chunks)} chunks, {len(rows)} segs ({','.join(sorted(used_models)[:2])}) [Cached locally]", time.time() - t0)
     except Exception as e:
         return (vid, "failed", str(e)[:120], time.time() - t0)
     finally:
@@ -416,12 +481,13 @@ def main():
     else:
         rs = db.exec(["SELECT video_id FROM retranscribe_audit WHERE status = 'done' AND reason LIKE 'gemini_audio%'"])[0]["response"]["result"]["rows"]
         done_ids = {r[0]["value"] for r in rs}
-        todo = [(vid, title) for vid, title in all_vids if vid not in done_ids]
+        cached_ids = {os.path.splitext(fn)[0] for fn in os.listdir(DONE_CACHE_DIR) if fn.endswith(".json")} if os.path.isdir(DONE_CACHE_DIR) else set()
+        todo = [(vid, title) for vid, title in all_vids if vid not in done_ids and vid not in cached_ids]
         if args.reverse:
             todo = list(reversed(todo))
         if args.limit > 0:
             todo = todo[: args.limit]
-        print(f"[GeminiAudio] Done(gemini_audio)={len(done_ids)} | Total={len(all_vids)} | Queued={len(todo)} | Workers={args.workers}", flush=True)
+        print(f"[GeminiAudio] Done(Turso)={len(done_ids)} | Cached(Local)={len(cached_ids)} | Total={len(all_vids)} | Queued={len(todo)} | Workers={args.workers}", flush=True)
 
     if not todo:
         print("[GeminiAudio] All channel videos already transcribed with Gemini Native Audio!", flush=True)
