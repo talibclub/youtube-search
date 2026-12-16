@@ -117,3 +117,7 @@ backend/cache/local_transcribe.lock
 backend/cache/local_transcribe.log*
 backend/cache/home_laptop.lock
 backend/cache/home_laptop.log*
+
+# Gemini Native Audio temp & cache
+backend/cache/temp_gemini_audio/
+backend/cache/gemini_audio_done/
