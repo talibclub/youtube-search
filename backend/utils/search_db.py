@@ -403,19 +403,15 @@ def get_db_stats(force_refresh: bool = False) -> Dict[str, Any]:
         # 1. Ensure the helper and standard tables exist
         ensure_tables(client)
         
-        # 2. Perform one-time migration if the helper table is empty
-        rs = client.execute("SELECT COUNT(*) FROM transcribed_videos")
-        if rs.rows[0][0] == 0:
-            logger.info("Migrating existing video IDs to transcribed_videos helper table...")
-            # Query from transcripts standard table instead of transcripts_fts to prevent full table scan
-            client.execute("INSERT OR IGNORE INTO transcribed_videos (video_id) SELECT DISTINCT video_id FROM transcripts")
-            
-        # 3. Query stats from the helper table (extremely cheap, scales to 1000s of videos in milliseconds)
-        rs = client.execute("SELECT COUNT(*) FROM transcribed_videos")
-        transcribed_count = rs.rows[0][0]
-        
+        # 2. Query transcribed video IDs ONCE (eliminates 2 redundant COUNT(*) queries on Turso!)
         rs = client.execute("SELECT video_id FROM transcribed_videos")
         transcribed_ids = [row[0] for row in rs.rows]
+        if not transcribed_ids:
+            logger.info("Migrating existing video IDs to transcribed_videos helper table...")
+            client.execute("INSERT OR IGNORE INTO transcribed_videos (video_id) SELECT DISTINCT video_id FROM transcripts")
+            rs = client.execute("SELECT video_id FROM transcribed_videos")
+            transcribed_ids = [row[0] for row in rs.rows]
+        transcribed_count = len(transcribed_ids)
 
         book_draft_count = 0
         book_draft_ids = []
