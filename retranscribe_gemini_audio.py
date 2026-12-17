@@ -182,7 +182,7 @@ class GeminiAudioPool:
         prompt = f"ชื่อคลิป: {title}\nส่วนที่ {chunk_idx + 1}/{total_chunks}\n\n{TRANSCRIBE_PROMPT}"
         audio_part = types.Part.from_bytes(data=mp3_bytes, mime_type="audio/mp3")
 
-        max_attempts = max(12, len(self.slots) * 2)
+        max_attempts = max(24, len(self.slots) * 3)
         for attempt in range(max_attempts):
             pick = self._pick_slot()
             if pick is None:
@@ -211,12 +211,12 @@ class GeminiAudioPool:
                     self.cooldown_until[(ki, model_name)] = time.time() + 10
             except Exception as e:
                 msg = str(e)
-                if "404" in msg or "NOT_FOUND" in msg or "API_KEY_INVALID" in msg or "403" in msg:
+                if "404" in msg or "NOT_FOUND" in msg or "API_KEY_INVALID" in msg:
                     with self._lock:
                         self.dead_slots.add((ki, model_name))
                 elif "429" in msg or "RESOURCE_EXHAUSTED" in msg or "503" in msg or "UNAVAILABLE" in msg:
                     with self._lock:
-                        self.cooldown_until[(ki, model_name)] = time.time() + 65
+                        self.cooldown_until[(ki, model_name)] = time.time() + 45
                 else:
                     print(f"  [k{ki+1}/{model_name} err] {msg[:100]}", flush=True)
                     with self._lock:
@@ -332,22 +332,19 @@ def split_audio_mp3(audio_path: str, chunk_dir: str):
 
 
 def save_video_transcript(db: TursoHTTP, vid: str, rows: list):
+    # Skip `DELETE FROM transcripts_fts WHERE video_id = ?` (video_id is UNINDEXED in FTS5 -> 1.67M-row scan!)
     db.exec([
         ("DELETE FROM transcripts WHERE video_id = ?", [vid]),
-        ("DELETE FROM transcripts_fts WHERE video_id = ?", [vid]),
     ])
-    for i in range(0, len(rows), 60):
-        chunk = rows[i : i + 60]
-        stmts = []
-        for st, ts, txt, ntxt in chunk:
-            stmts.append((
+    for i in range(0, len(rows), 80):
+        chunk = rows[i : i + 80]
+        stmts = [
+            (
                 "INSERT INTO transcripts (video_id, start_time, timestamp, text, norm_text) VALUES (?, ?, ?, ?, ?)",
                 [vid, st, ts, txt, ntxt],
-            ))
-            stmts.append((
-                "INSERT INTO transcripts_fts (video_id, start_time, timestamp, text, norm_text) VALUES (?, ?, ?, ?, ?)",
-                [vid, st, ts, txt, ntxt],
-            ))
+            )
+            for st, ts, txt, ntxt in chunk
+        ]
         db.exec(stmts)
     db.exec([
         ("INSERT OR IGNORE INTO transcribed_videos (video_id) VALUES (?)", [vid]),
@@ -414,8 +411,8 @@ def process_one_video(vid: str, title: str, db: TursoHTTP, pool: GeminiAudioPool
         rows = []
         used_models = set()
         failed_chunks = 0
-        # Transcribe up to 3 chunks of the same video in parallel across our multi-key pool!
-        with ThreadPoolExecutor(max_workers=min(3, len(chunks))) as cpool:
+        # Transcribe up to 2 chunks of the same video in parallel (prevents RPM collisions on long 3h+ videos!)
+        with ThreadPoolExecutor(max_workers=min(2, len(chunks))) as cpool:
             cfuts = [cpool.submit(_do_chunk, i, p) for i, p in enumerate(chunks)]
             for cf in cfuts:
                 c_rows, used, ok_c = cf.result()

@@ -418,16 +418,20 @@ def get_db_stats(force_refresh: bool = False) -> Dict[str, Any]:
         transcribed_ids = [row[0] for row in rs.rows]
 
         book_draft_count = 0
+        book_draft_ids = []
         try:
-            rs_drafts = client.execute("SELECT COUNT(*) FROM book_drafts")
-            book_draft_count = rs_drafts.rows[0][0]
+            rs_drafts = client.execute("SELECT video_id FROM book_drafts")
+            book_draft_ids = [r[0] for r in rs_drafts.rows]
+            book_draft_count = len(book_draft_ids)
         except Exception:
             pass
 
         embedded_count = 0
+        embedded_ids = []
         try:
-            rs_emb = client.execute("SELECT COUNT(DISTINCT video_id) FROM transcript_embeddings")
-            embedded_count = rs_emb.rows[0][0]
+            rs_emb = client.execute("SELECT DISTINCT video_id FROM transcript_embeddings")
+            embedded_ids = [r[0] for r in rs_emb.rows]
+            embedded_count = len(embedded_ids)
         except Exception:
             pass
 
@@ -468,7 +472,9 @@ def get_db_stats(force_refresh: bool = False) -> Dict[str, Any]:
             "transcribed_count": transcribed_count,
             "transcribed_ids": transcribed_ids,
             "book_draft_count": book_draft_count,
+            "book_draft_ids": book_draft_ids,
             "embedded_count": embedded_count,
+            "embedded_ids": embedded_ids,
             "repaired_count": repaired_count,
             "repaired_ids": repaired_ids,
             "retranscribe_total": retranscribe_total,

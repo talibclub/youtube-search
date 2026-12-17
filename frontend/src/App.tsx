@@ -49,7 +49,9 @@ interface StatsData {
   total_videos?: number;
   transcribed_ids: string[];
   book_draft_count?: number;
+  book_draft_ids?: string[];
   embedded_count?: number;
+  embedded_ids?: string[];
   repaired_count?: number;
   repaired_ids?: string[];
   retranscribe_total?: number;
@@ -161,7 +163,10 @@ export function App() {
   const [statsLoading, setStatsLoading] = useState<boolean>(false);
   const [dashboardSearchText, setDashboardSearchText] = useState<string>("");
   const [transcriptionStatus, setTranscriptionStatus] = useState<TranscriptionStatus | null>(null);
-  const [filterType, setFilterType] = useState<"all" | "transcribed" | "repaired" | "pending">("all");
+  const [filterType, setFilterType] = useState<
+    "all" | "transcribed" | "book_draft" | "embedded" | "repaired" | "retranscribe_done" | "pending"
+  >("all");
+  const [visibleVideoCount, setVisibleVideoCount] = useState<number>(150);
   const [syncProgress, setSyncProgress] = useState<{
     current: number;
     total: number;
@@ -697,11 +702,16 @@ export function App() {
   );
 
   const transcribedSet = new Set(stats?.transcribed_ids || []);
+  const bookDraftSet = new Set(stats?.book_draft_ids || []);
+  const embeddedSet = new Set(stats?.embedded_ids || []);
   const repairedSet = new Set(stats?.repaired_ids || []);
   const retranscribeDoneSet = new Set(stats?.retranscribe_done_ids || []);
   const retranscribePendingSet = new Set(stats?.retranscribe_pending_ids || []);
   const transcribedCount = stats?.transcribed_count || 0;
+  const bookDraftTotalCount = stats?.book_draft_count ?? bookDraftSet.size;
+  const embeddedTotalCount = stats?.embedded_count ?? embeddedSet.size;
   const repairedTotalCount = stats?.repaired_count ?? repairedSet.size;
+  const retranscribeDoneTotalCount = stats?.retranscribe_done ?? retranscribeDoneSet.size;
   const pendingCount = Math.max(0, videos.length - transcribedCount);
   const progressPercent =
     videos.length > 0 ? Math.min(100, (transcribedCount / videos.length) * 100) : 0;
@@ -1378,7 +1388,11 @@ export function App() {
 
               return (
                 <div style={{ display: "flex", flexDirection: "column", gap: "0.9rem" }}>
-                  <div>
+                  <div
+                    onClick={() => { setFilterType("transcribed"); setVisibleVideoCount(150); }}
+                    style={{ cursor: "pointer", padding: "0.35rem 0.5rem", borderRadius: "8px", background: filterType === "transcribed" ? "rgba(16, 185, 129, 0.08)" : "transparent" }}
+                    title="คลิกเพื่อกรองรายการวิดีโอด้านล่างตามหลอดที่ 1"
+                  >
                     <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.84rem", marginBottom: "0.25rem" }}>
                       <span>1. ถอดคำบรรยาย (CC / Transcripts)</span>
                       <span style={{ fontWeight: 600 }}>
@@ -1390,12 +1404,16 @@ export function App() {
                     </div>
                     <div style={{ fontSize: "0.76rem", color: "var(--text-muted)", marginTop: "0.2rem" }}>
                       {ccRemain > 0
-                        ? `เหลืออีก ${ccRemain.toLocaleString()} คลิป • คาดว่าจะครบ 100% ใน ~${ccEstDays} วัน (GitHub Actions ถอดอัตโนมัติ ~40 คลิป ทุก 2 ชม.)`
+                        ? `เหลืออีก ${ccRemain.toLocaleString()} คลิป • คาดว่าจะครบ 100% ใน ~${ccEstDays} วัน (คลิกหลอดเพื่อกรองรายการ)`
                         : "ถอดคำบรรยายครบทุกคลิปแล้ว!"}
                     </div>
                   </div>
 
-                  <div>
+                  <div
+                    onClick={() => { setFilterType("book_draft"); setVisibleVideoCount(150); }}
+                    style={{ cursor: "pointer", padding: "0.35rem 0.5rem", borderRadius: "8px", background: filterType === "book_draft" ? "rgba(14, 165, 233, 0.08)" : "transparent" }}
+                    title="คลิกเพื่อกรองรายการวิดีโอด้านล่างตามหลอดที่ 2"
+                  >
                     <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.84rem", marginBottom: "0.25rem" }}>
                       <span>2. ร่างหนังสือ & เกลาภาษา (Book Drafts)</span>
                       <span style={{ fontWeight: 600 }}>
@@ -1407,12 +1425,16 @@ export function App() {
                     </div>
                     <div style={{ fontSize: "0.76rem", color: "var(--text-muted)", marginTop: "0.2rem" }}>
                       {draftRemain > 0
-                        ? `เหลืออีก ${draftRemain.toLocaleString()} คลิปที่รอเกลาเป็นฉบับหนังสือ (อัตโนมัติรอบละ 50 คลิป)`
+                        ? `เหลืออีก ${draftRemain.toLocaleString()} คลิปที่รอเกลาเป็นฉบับหนังสือ (คลิกหลอดเพื่อกรองรายการ)`
                         : "เกลาเป็นร่างหนังสือครบทุกคลิปที่มีซับแล้ว"}
                     </div>
                   </div>
 
-                  <div>
+                  <div
+                    onClick={() => { setFilterType("embedded"); setVisibleVideoCount(150); }}
+                    style={{ cursor: "pointer", padding: "0.35rem 0.5rem", borderRadius: "8px", background: filterType === "embedded" ? "rgba(139, 92, 246, 0.08)" : "transparent" }}
+                    title="คลิกเพื่อกรองรายการวิดีโอด้านล่างตามหลอดที่ 3"
+                  >
                     <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.84rem", marginBottom: "0.25rem" }}>
                       <span>3. ดัชนีค้นหาเชิงความหมาย (AI Vector Search)</span>
                       <span style={{ fontWeight: 600 }}>
@@ -1424,12 +1446,16 @@ export function App() {
                     </div>
                     <div style={{ fontSize: "0.76rem", color: "var(--text-muted)", marginTop: "0.2rem" }}>
                       {embRemain > 0
-                        ? `เหลืออีก ${embRemain.toLocaleString()} คลิปที่ยังไม่ได้สร้าง Vector Embedding • ประโยคซับทั้งหมดในระบบ: ${segCount.toLocaleString()} บรรทัด`
+                        ? `เหลืออีก ${embRemain.toLocaleString()} คลิปที่ยังไม่ได้สร้าง Vector Embedding (คลิกหลอดเพื่อกรองรายการ)`
                         : `สร้าง Vector ครบแล้ว • ประโยคซับทั้งหมดในระบบ: ${segCount.toLocaleString()} บรรทัด`}
                     </div>
                   </div>
 
-                  <div>
+                  <div
+                    onClick={() => { setFilterType("repaired"); setVisibleVideoCount(150); }}
+                    style={{ cursor: "pointer", padding: "0.35rem 0.5rem", borderRadius: "8px", background: filterType === "repaired" ? "rgba(245, 158, 11, 0.08)" : "transparent" }}
+                    title="คลิกเพื่อกรองรายการวิดีโอด้านล่างตามหลอดที่ 4"
+                  >
                     <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.84rem", marginBottom: "0.25rem" }}>
                       <span>4. ตรวจแก้คำเพี้ยนในสคริปต์ (Transcript QA / Proofread)</span>
                       <span style={{ fontWeight: 600 }}>
@@ -1441,14 +1467,18 @@ export function App() {
                     </div>
                     <div style={{ fontSize: "0.76rem", color: "var(--text-muted)", marginTop: "0.2rem" }}>
                       {repairedRemain > 0
-                        ? `เหลืออีก ${repairedRemain.toLocaleString()} คลิปที่รอตรวจแก้คำศัพท์ศาสนา/ดุอาอ์ในสคริปต์ตามเวลา`
+                        ? `เหลืออีก ${repairedRemain.toLocaleString()} คลิปที่รอตรวจแก้คำศัพท์ศาสนา/ดุอาอ์ในสคริปต์ตามเวลา (คลิกหลอดเพื่อกรองรายการ)`
                         : "ตรวจแก้คำเพี้ยนในสคริปต์ครบทุกคลิปแล้ว!"}
                     </div>
                   </div>
 
-                  <div>
+                  <div
+                    onClick={() => { setFilterType("retranscribe_done"); setVisibleVideoCount(150); }}
+                    style={{ cursor: "pointer", padding: "0.35rem 0.5rem", borderRadius: "8px", background: filterType === "retranscribe_done" ? "rgba(236, 72, 153, 0.08)" : "transparent" }}
+                    title="คลิกเพื่อกรองรายการวิดีโอด้านล่างตามหลอดที่ 5"
+                  >
                     <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.84rem", marginBottom: "0.25rem" }}>
-                      <span>5. ถอดเสียงใหม่ (คลิปภาษาอื่น / สคริปต์ไม่ตรง)</span>
+                      <span>5. ถอดเสียงใหม่ (Gemini Native Audio ไทย+อาหรับตรงเสียงจริง)</span>
                       <span style={{ fontWeight: 600 }}>
                         {retranscribeDone.toLocaleString()} / {retranscribeTotal.toLocaleString()} คลิป ({retranscribePct.toFixed(1)}%)
                       </span>
@@ -1458,8 +1488,8 @@ export function App() {
                     </div>
                     <div style={{ fontSize: "0.76rem", color: "var(--text-muted)", marginTop: "0.2rem" }}>
                       {retranscribeRemain > 0
-                        ? `เหลืออีก ${retranscribeRemain.toLocaleString()} คลิปที่รอตรวจและถอดเสียงใหม่แบบรองรับหลายภาษา (ไทย+อาหรับตรงเสียงจริง) ก่อนรันตรวจคำผิดรอบสุดท้าย`
-                        : "ตรวจและถอดเสียงใหม่ครบทุกคลิปทั้งช่องแล้ว!"}
+                        ? `เหลืออีก ${retranscribeRemain.toLocaleString()} คลิปที่รอถอดเสียงใหม่แบบตรงเสียงจริง (คลิกหลอดเพื่อกรองรายการ)`
+                        : "ถอดเสียงใหม่ครบทุกคลิปทั้งช่องแล้ว!"}
                     </div>
                   </div>
                 </div>
@@ -1484,114 +1514,199 @@ export function App() {
               <button
                 type="button"
                 className={`filter-pill ${filterType === "all" ? "active" : ""}`}
-                onClick={() => setFilterType("all")}
+                onClick={() => { setFilterType("all"); setVisibleVideoCount(150); }}
               >
-                ทั้งหมด ({videos.length})
+                ทั้งหมด ({videos.length.toLocaleString()})
               </button>
               <button
                 type="button"
                 className={`filter-pill ${filterType === "transcribed" ? "active" : ""}`}
-                onClick={() => setFilterType("transcribed")}
+                onClick={() => { setFilterType("transcribed"); setVisibleVideoCount(150); }}
               >
-                มีสคริปต์แล้ว ({transcribedCount})
+                1. มีสคริปต์แล้ว ({transcribedCount.toLocaleString()})
+              </button>
+              <button
+                type="button"
+                className={`filter-pill ${filterType === "book_draft" ? "active" : ""}`}
+                onClick={() => { setFilterType("book_draft"); setVisibleVideoCount(150); }}
+              >
+                2. ร่างหนังสือ ({bookDraftTotalCount.toLocaleString()})
+              </button>
+              <button
+                type="button"
+                className={`filter-pill ${filterType === "embedded" ? "active" : ""}`}
+                onClick={() => { setFilterType("embedded"); setVisibleVideoCount(150); }}
+              >
+                3. AI Vector ({embeddedTotalCount.toLocaleString()})
               </button>
               <button
                 type="button"
                 className={`filter-pill ${filterType === "repaired" ? "active" : ""}`}
-                onClick={() => setFilterType("repaired")}
+                onClick={() => { setFilterType("repaired"); setVisibleVideoCount(150); }}
               >
-                แก้คำผิดแล้ว ✓ ({repairedTotalCount})
+                4. แก้คำผิดแล้ว ✓ ({repairedTotalCount.toLocaleString()})
+              </button>
+              <button
+                type="button"
+                className={`filter-pill ${filterType === "retranscribe_done" ? "active" : ""}`}
+                onClick={() => { setFilterType("retranscribe_done"); setVisibleVideoCount(150); }}
+              >
+                5. ถอดเสียงใหม่แล้ว ✓ ({retranscribeDoneTotalCount.toLocaleString()})
               </button>
               <button
                 type="button"
                 className={`filter-pill ${filterType === "pending" ? "active" : ""}`}
-                onClick={() => setFilterType("pending")}
+                onClick={() => { setFilterType("pending"); setVisibleVideoCount(150); }}
               >
-                รอถอดความ ({pendingCount})
+                รอถอดความ ({pendingCount.toLocaleString()})
               </button>
             </div>
 
-            <div style={{ maxHeight: "480px", overflowY: "auto" }}>
-              {videos
-                .filter((v) => {
-                  const matchesSearch = v.title
-                    .toLowerCase()
-                    .includes(dashboardSearchText.toLowerCase());
-                  if (!matchesSearch) return false;
-                  const isDone = transcribedSet.has(v.id);
-                  if (filterType === "transcribed") return isDone;
-                  if (filterType === "repaired") return repairedSet.has(v.id);
-                  if (filterType === "pending") return !isDone;
-                  return true;
-                })
-                .slice(0, 100)
-                .map((video) => {
-                  const isDone = transcribedSet.has(video.id);
-                  const isRepaired = repairedSet.has(video.id);
-                  const isRunning =
-                    transcriptionStatus?.status === "running" &&
-                    transcriptionStatus?.current_video_id === video.id;
-                  return (
-                    <div key={video.id} className="video-list-row">
-                      <img
-                        src={video.thumbnail}
-                        alt={video.title}
-                        className="video-list-img"
-                        loading="lazy"
-                      />
-                      <div className="video-list-content">
-                        <div className="video-list-title" title={video.title}>
-                          {video.title}
-                        </div>
-                        <div className="video-list-meta">
-                          <span>{video.published_at}</span>
-                          <span>·</span>
-                          {isRunning ? (
-                            <span className="pill-status running">กำลังถอดความ</span>
-                          ) : isDone ? (
-                            <>
-                              <span className="pill-status done">พร้อมค้นหา</span>
-                              {retranscribePendingSet.has(video.id) ? (
-                                <span
-                                  className="pill-status running"
-                                  title="คลิปนี้อยู่ในคิวถอดเสียงใหม่ (เสียงภาษาอื่นหรือสคริปต์ไม่ตรง)"
-                                >
-                                  รอถอดเสียงใหม่
-                                </span>
-                              ) : retranscribeDoneSet.has(video.id) ? (
-                                <span
-                                  className="pill-status repaired"
-                                  title="คลิปนี้ถอดเสียงใหม่จากไฟล์เสียงจริงแล้ว"
-                                >
-                                  ✓ ถอดเสียงใหม่แล้ว
-                                </span>
-                              ) : isRepaired ? (
-                                <span
-                                  className="pill-status repaired"
-                                  title="ผ่านการตรวจแก้คำผิดในสคริปต์ตามเวลาแล้ว"
-                                >
-                                  ✓ แก้คำผิดแล้ว
-                                </span>
-                              ) : null}
-                            </>
-                          ) : (
-                            <span className="pill-status pending">รอถอดความ</span>
+            {(() => {
+              const matchedVideos = videos.filter((v) => {
+                const matchesSearch = v.title
+                  .toLowerCase()
+                  .includes(dashboardSearchText.toLowerCase());
+                if (!matchesSearch) return false;
+                const isDone = transcribedSet.has(v.id);
+                if (filterType === "transcribed") return isDone;
+                if (filterType === "book_draft") return bookDraftSet.has(v.id);
+                if (filterType === "embedded") return embeddedSet.has(v.id);
+                if (filterType === "repaired") return repairedSet.has(v.id);
+                if (filterType === "retranscribe_done") return retranscribeDoneSet.has(v.id);
+                if (filterType === "pending") return !isDone;
+                return true;
+              });
+              const displayedVideos = matchedVideos.slice(0, visibleVideoCount);
+              return (
+                <>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "0.78rem", color: "var(--text-muted)", marginBottom: "0.5rem" }}>
+                    <span>
+                      กำลังแสดง {displayedVideos.length.toLocaleString()} จาก {matchedVideos.length.toLocaleString()} คลิป
+                    </span>
+                    {displayedVideos.length < matchedVideos.length && (
+                      <button
+                        type="button"
+                        className="action-btn"
+                        style={{ padding: "0.2rem 0.6rem", fontSize: "0.76rem" }}
+                        onClick={() => setVisibleVideoCount(matchedVideos.length)}
+                      >
+                        แสดงทั้งหมด ({matchedVideos.length.toLocaleString()} คลิป)
+                      </button>
+                    )}
+                  </div>
+                  <div style={{ maxHeight: "560px", overflowY: "auto" }}>
+                    {displayedVideos.map((video) => {
+                      const isDone = transcribedSet.has(video.id);
+                      const isRepaired = repairedSet.has(video.id);
+                      const isBookDraft = bookDraftSet.has(video.id);
+                      const isEmbedded = embeddedSet.has(video.id);
+                      const isRunning =
+                        transcriptionStatus?.status === "running" &&
+                        transcriptionStatus?.current_video_id === video.id;
+                      return (
+                        <div key={video.id} className="video-list-row">
+                          <img
+                            src={video.thumbnail}
+                            alt={video.title}
+                            className="video-list-img"
+                            loading="lazy"
+                          />
+                          <div className="video-list-content">
+                            <div className="video-list-title" title={video.title}>
+                              {video.title}
+                            </div>
+                            <div className="video-list-meta">
+                              <span>{video.published_at}</span>
+                              <span>·</span>
+                              {isRunning ? (
+                                <span className="pill-status running">กำลังถอดความ</span>
+                              ) : isDone ? (
+                                <>
+                                  <span className="pill-status done">พร้อมค้นหา</span>
+                                  {retranscribeDoneSet.has(video.id) && (
+                                    <span
+                                      className="pill-status repaired"
+                                      style={{ background: "rgba(236, 72, 153, 0.14)", color: "#db2777" }}
+                                      title="คลิปนี้ถอดเสียงใหม่ด้วย Gemini Native Audio แล้ว"
+                                    >
+                                      ✓ ถอดเสียงใหม่แล้ว
+                                    </span>
+                                  )}
+                                  {isBookDraft && (
+                                    <span
+                                      className="pill-status done"
+                                      style={{ background: "rgba(14, 165, 233, 0.14)", color: "#0284c7" }}
+                                      title="มีร่างหนังสือแล้ว"
+                                    >
+                                      ร่างหนังสือ
+                                    </span>
+                                  )}
+                                  {isEmbedded && (
+                                    <span
+                                      className="pill-status done"
+                                      style={{ background: "rgba(139, 92, 246, 0.14)", color: "#7c3aed" }}
+                                      title="สร้างดัชนี AI Vector แล้ว"
+                                    >
+                                      AI Vector
+                                    </span>
+                                  )}
+                                  {isRepaired && (
+                                    <span
+                                      className="pill-status repaired"
+                                      title="ผ่านการตรวจแก้คำผิดในสคริปต์ตามเวลาแล้ว"
+                                    >
+                                      ✓ แก้คำผิดแล้ว
+                                    </span>
+                                  )}
+                                  {retranscribePendingSet.has(video.id) && !retranscribeDoneSet.has(video.id) && (
+                                    <span
+                                      className="pill-status running"
+                                      title="คลิปนี้อยู่ในคิวถอดเสียงใหม่"
+                                    >
+                                      รอถอดเสียงใหม่
+                                    </span>
+                                  )}
+                                </>
+                              ) : (
+                                <span className="pill-status pending">รอถอดความ</span>
+                              )}
+                            </div>
+                          </div>
+                          {isDone && (
+                            <button
+                              type="button"
+                              className="action-btn"
+                              onClick={() => fetchFullTranscript(video.id)}
+                            >
+                              อ่านสคริปต์
+                            </button>
                           )}
                         </div>
-                      </div>
-                      {isDone && (
+                      );
+                    })}
+                    {displayedVideos.length < matchedVideos.length && (
+                      <div style={{ display: "flex", gap: "0.5rem", justifyContent: "center", padding: "0.75rem 0" }}>
                         <button
                           type="button"
                           className="action-btn"
-                          onClick={() => fetchFullTranscript(video.id)}
+                          onClick={() => setVisibleVideoCount((c) => c + 300)}
                         >
-                          อ่านสคริปต์
+                          โหลดเพิ่ม +300 คลิป (เหลืออีก {(matchedVideos.length - displayedVideos.length).toLocaleString()})
                         </button>
-                      )}
-                    </div>
-                  );
-                })}
-            </div>
+                        <button
+                          type="button"
+                          className="action-btn"
+                          onClick={() => setVisibleVideoCount(matchedVideos.length)}
+                        >
+                          แสดงทั้งหมด ({matchedVideos.length.toLocaleString()} คลิป)
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </>
+              );
+            })()}
           </div>
         </div>
       )}

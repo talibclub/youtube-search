@@ -23,23 +23,22 @@ from retranscribe_gemini_audio import TursoHTTP, DONE_CACHE_DIR
 
 
 def save_gentle(db: TursoHTTP, vid: str, rows: list):
+    # NOTE: Never run `DELETE FROM transcripts_fts WHERE video_id = ?` because video_id is UNINDEXED
+    # in FTS5 (scans all 1.67M rows per video -> 60s timeout & burns Turso 500M Row Reads!).
+    # `transcripts` is indexed on video_id -> <10ms! (FTS can be rebuilt cleanly in 1 shot later.)
     db.exec([
         ("DELETE FROM transcripts WHERE video_id = ?", [vid]),
-        ("DELETE FROM transcripts_fts WHERE video_id = ?", [vid]),
-    ], timeout=60, max_tries=3)
-    for i in range(0, len(rows), 50):
-        chunk = rows[i : i + 50]
-        stmts = []
-        for st, ts, txt, ntxt in chunk:
-            stmts.append((
+    ], timeout=30, max_tries=3)
+    for i in range(0, len(rows), 80):
+        chunk = rows[i : i + 80]
+        stmts = [
+            (
                 "INSERT INTO transcripts (video_id, start_time, timestamp, text, norm_text) VALUES (?, ?, ?, ?, ?)",
                 [vid, st, ts, txt, ntxt],
-            ))
-            stmts.append((
-                "INSERT INTO transcripts_fts (video_id, start_time, timestamp, text, norm_text) VALUES (?, ?, ?, ?, ?)",
-                [vid, st, ts, txt, ntxt],
-            ))
-        db.exec(stmts, timeout=60, max_tries=3)
+            )
+            for st, ts, txt, ntxt in chunk
+        ]
+        db.exec(stmts, timeout=30, max_tries=3)
     db.exec([
         ("INSERT OR IGNORE INTO transcribed_videos (video_id) VALUES (?)", [vid]),
         ("DELETE FROM repaired_videos WHERE video_id = ?", [vid]),
@@ -48,7 +47,7 @@ def save_gentle(db: TursoHTTP, vid: str, rows: list):
             "ON CONFLICT(video_id) DO UPDATE SET status='done', reason='gemini_audio_v1', updated_at=CURRENT_TIMESTAMP",
             [vid],
         ),
-    ], timeout=60, max_tries=3)
+    ], timeout=30, max_tries=3)
 
 
 def main():
