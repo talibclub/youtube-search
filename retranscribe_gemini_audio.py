@@ -49,6 +49,52 @@ except Exception:
 CHUNK_SECONDS = 720  # 12 minutes per MP3 chunk (~2.8 MB inline bytes, ~23K audio tokens)
 TEMP_ROOT = os.path.join("backend", "cache", "temp_gemini_audio")
 DONE_CACHE_DIR = os.path.join("backend", "cache", "gemini_audio_done")
+SKIPPED_CACHE_FILE = os.path.join("backend", "cache", "gemini_audio_skipped.json")
+_SKIP_LOCK = threading.Lock()
+_SKIPPED_IDS = set()
+
+PERMANENT_YT_ERR_KEYWORDS = (
+    "private video",
+    "video is private",
+    "video unavailable",
+    "has been removed",
+    "account associated with this video has been terminated",
+    "this video is no longer available",
+    "join this channel to get access",
+    "members-only",
+)
+
+
+def _load_skipped_ids():
+    if os.path.exists(SKIPPED_CACHE_FILE):
+        try:
+            data = json.load(open(SKIPPED_CACHE_FILE, encoding="utf-8"))
+            if isinstance(data, list):
+                return set(data)
+            if isinstance(data, dict):
+                return set(data.keys())
+        except Exception:
+            pass
+    return set()
+
+
+def _record_skipped_id(vid: str, reason: str = "private_or_unavailable"):
+    with _SKIP_LOCK:
+        _SKIPPED_IDS.add(vid)
+        os.makedirs(os.path.dirname(SKIPPED_CACHE_FILE), exist_ok=True)
+        existing = {}
+        if os.path.exists(SKIPPED_CACHE_FILE):
+            try:
+                raw = json.load(open(SKIPPED_CACHE_FILE, encoding="utf-8"))
+                if isinstance(raw, dict):
+                    existing = raw
+                elif isinstance(raw, list):
+                    existing = {x: "private_or_unavailable" for x in raw}
+            except Exception:
+                existing = {}
+        existing[vid] = reason
+        with open(SKIPPED_CACHE_FILE, "w", encoding="utf-8") as f:
+            json.dump(existing, f, ensure_ascii=False, indent=2)
 GEMINI_MODELS = (
     "gemini-3.5-flash",
     "gemini-3.5-flash-lite",
@@ -308,7 +354,12 @@ def download_audio(vid: str, work_dir: str) -> str:
                         return fn
             except Exception as e:
                 err_s = str(e)
-                if "confirm you" in err_s.lower() or "bot" in err_s.lower():
+                err_l = err_s.lower()
+                if any(k in err_l for k in PERMANENT_YT_ERR_KEYWORDS):
+                    _LAST_DL_TS = time.time()
+                    _record_skipped_id(vid, "private_or_unavailable")
+                    raise RuntimeError(f"SKIPPED (permanent): {err_s[:100]}")
+                if "confirm you" in err_l or "bot" in err_l:
                     _CONSECUTIVE_BOT_BLOCKS += 1
                 if idx_c == len(order) - 1:
                     _LAST_DL_TS = time.time()
@@ -479,12 +530,14 @@ def main():
         rs = db.exec(["SELECT video_id FROM retranscribe_audit WHERE status = 'done' AND reason LIKE 'gemini_audio%'"])[0]["response"]["result"]["rows"]
         done_ids = {r[0]["value"] for r in rs}
         cached_ids = {os.path.splitext(fn)[0] for fn in os.listdir(DONE_CACHE_DIR) if fn.endswith(".json")} if os.path.isdir(DONE_CACHE_DIR) else set()
-        todo = [(vid, title) for vid, title in all_vids if vid not in done_ids and vid not in cached_ids]
+        skipped_ids = _load_skipped_ids()
+        _SKIPPED_IDS.update(skipped_ids)
+        todo = [(vid, title) for vid, title in all_vids if vid not in done_ids and vid not in cached_ids and vid not in skipped_ids]
         if args.reverse:
             todo = list(reversed(todo))
         if args.limit > 0:
             todo = todo[: args.limit]
-        print(f"[GeminiAudio] Done(Turso)={len(done_ids)} | Cached(Local)={len(cached_ids)} | Total={len(all_vids)} | Queued={len(todo)} | Workers={args.workers}", flush=True)
+        print(f"[GeminiAudio] Done(Turso)={len(done_ids)} | Cached(Local)={len(cached_ids)} | Skipped(Private)={len(skipped_ids)} | Total={len(all_vids)} | Queued={len(todo)} | Workers={args.workers}", flush=True)
 
     if not todo:
         print("[GeminiAudio] All channel videos already transcribed with Gemini Native Audio!", flush=True)

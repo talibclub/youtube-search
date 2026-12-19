@@ -121,3 +121,4 @@ backend/cache/home_laptop.log*
 # Gemini Native Audio temp & cache
 backend/cache/temp_gemini_audio/
 backend/cache/gemini_audio_done/
+backend/cache/gemini_audio_skipped.json
