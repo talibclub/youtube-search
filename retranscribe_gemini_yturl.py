@@ -214,6 +214,7 @@ class GeminiYTUrlPool:
         )
 
         max_attempts = max(24, len(self.slots) * 2)
+        bad_req_hits = 0
         for _ in range(max_attempts):
             if _STOP_EVENT.is_set():
                 return [], "stopped"
@@ -241,6 +242,12 @@ class GeminiYTUrlPool:
                 ml = msg.lower()
                 if any(p in ml for p in PERMANENT_GEMINI_YT_ERR):
                     return [], "yt_unavailable"
+                if "400" in msg or "invalid_argument" in ml:
+                    bad_req_hits += 1
+                    print(f"  [k{ki+1}/{model_name} 400 #{bad_req_hits}] {vid} {start_s}-{end_s}s: {msg[:180]}", flush=True)
+                    if bad_req_hits >= 2:
+                        return [], "bad_request_400"
+                    continue
                 if "404" in msg or "NOT_FOUND" in msg or "API_KEY_INVALID" in msg:
                     with self._lock:
                         self.dead_slots.add((ki, model_name))
@@ -279,8 +286,14 @@ def process_one_video(vid: str, title: str, duration_s: int, db: TursoHTTP, pool
     ranges = []
     pos = 0
     while pos < duration_s:
+        rem = duration_s - pos
+        # Merge short trailing tail (< 45s) into the previous chunk so fps=0.05 never triggers 400 INVALID_ARGUMENT
+        if ranges and rem < 45:
+            prev_s, _ = ranges[-1]
+            ranges[-1] = (prev_s, duration_s)
+            break
         end_s = min(duration_s, pos + CHUNK_SECONDS)
-        if end_s - pos >= 2:
+        if end_s - pos >= 20 or not ranges:
             ranges.append((pos, end_s))
         pos += CHUNK_SECONDS
 
@@ -328,7 +341,8 @@ def process_one_video(vid: str, title: str, duration_s: int, db: TursoHTTP, pool
         return (vid, "all_dead", "All Gemini (key, model) slots are dead", time.time() - t0)
     if last_err == "stopped":
         return (vid, "stopped", _STOP_REASON, time.time() - t0)
-    if failed_chunks > 0:
+    # Only abort on real rate_limited; if just 1 chunk hit bad_request_400 on a multi-chunk clip, keep the rest!
+    if failed_chunks > 0 and (last_err != "bad_request_400" or failed_chunks > max(1, len(ranges) // 4)):
         return (vid, "rate_limited", f"{failed_chunks}/{len(ranges)} chunks failed ({last_err})", time.time() - t0)
     if not rows:
         return (vid, "failed", "0 transcript lines returned", time.time() - t0)
