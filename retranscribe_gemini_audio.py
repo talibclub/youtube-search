@@ -300,10 +300,23 @@ def parse_json_array(raw: str):
 _DL_LOCK = threading.Lock()
 _LAST_DL_TS = 0.0
 _CONSECUTIVE_BOT_BLOCKS = 0
+_BOT_COOLDOWNS_USED = 0
+_STOP_EVENT = threading.Event()
+_STOP_REASON = ""
+
+
+def _trigger_stop(reason: str):
+    global _STOP_REASON
+    if not _STOP_EVENT.is_set():
+        _STOP_REASON = reason
+        _STOP_EVENT.set()
+        print(f"\n[AUTO-STOP] {reason}\n", flush=True)
 
 
 def download_audio(vid: str, work_dir: str) -> str:
-    global _LAST_DL_TS, _CONSECUTIVE_BOT_BLOCKS
+    global _LAST_DL_TS, _CONSECUTIVE_BOT_BLOCKS, _BOT_COOLDOWNS_USED
+    if _STOP_EVENT.is_set():
+        raise RuntimeError(f"AUTO-STOPPED: {_STOP_REASON}")
     os.makedirs(work_dir, exist_ok=True)
     out_tpl = os.path.join(work_dir, f"{vid}.%(ext)s")
     for fn in glob.glob(os.path.join(work_dir, f"{vid}.*")):
@@ -326,18 +339,23 @@ def download_audio(vid: str, work_dir: str) -> str:
     if FFMPEG_BIN and os.path.exists(FFMPEG_BIN):
         base_opts["ffmpeg_location"] = os.path.dirname(FFMPEG_BIN)
 
-    # Serialize downloads with a gentle 5-8s gap so YouTube does NOT flag this IP as a bot!
+    # Serialize downloads with a gentle 12-18s gap so YouTube does NOT rate-limit this IP
     with _DL_LOCK:
-        if _CONSECUTIVE_BOT_BLOCKS >= 3:
-            print(f"  [Throttle] 3 consecutive YouTube bot checks -> cooling down 90s...", flush=True)
-            time.sleep(90)
-            _CONSECUTIVE_BOT_BLOCKS = 0
-        gap = random.uniform(5.0, 8.0) - (time.time() - _LAST_DL_TS)
+        if _STOP_EVENT.is_set():
+            raise RuntimeError(f"AUTO-STOPPED: {_STOP_REASON}")
+        if _CONSECUTIVE_BOT_BLOCKS >= 5:
+            _trigger_stop("YouTube bot-check (Sign in to confirm you're not a bot) hit 5 times in a row. Stopping immediately to protect IP/cookies.")
+            raise RuntimeError(f"AUTO-STOPPED: {_STOP_REASON}")
+        if _CONSECUTIVE_BOT_BLOCKS == 3 and _BOT_COOLDOWNS_USED == 0:
+            _BOT_COOLDOWNS_USED += 1
+            print(f"  [Throttle] 3 consecutive YouTube bot checks -> cooling down 180s once...", flush=True)
+            time.sleep(180)
+        gap = random.uniform(12.0, 18.0) - (time.time() - _LAST_DL_TS)
         if gap > 0:
             time.sleep(gap)
 
         tried_cookies = False
-        # Try fresh cookies.txt FIRST (verified working!), fallback to no-cookies if needed
+        # Try fresh cookies.txt FIRST (verified working!); avoid doubling hits with no-cookies on bot checks
         order = (True, False) if os.path.exists("cookies.txt") else (False,)
         for idx_c, use_cookies in enumerate(order):
             opts = dict(base_opts)
@@ -351,6 +369,7 @@ def download_audio(vid: str, work_dir: str) -> str:
                 for fn in glob.glob(os.path.join(work_dir, f"{vid}.*")):
                     if not fn.endswith(".part"):
                         _CONSECUTIVE_BOT_BLOCKS = 0
+                        _BOT_COOLDOWNS_USED = 0
                         return fn
             except Exception as e:
                 err_s = str(e)
@@ -361,6 +380,10 @@ def download_audio(vid: str, work_dir: str) -> str:
                     raise RuntimeError(f"SKIPPED (permanent): {err_s[:100]}")
                 if "confirm you" in err_l or "bot" in err_l:
                     _CONSECUTIVE_BOT_BLOCKS += 1
+                    _LAST_DL_TS = time.time()
+                    if _CONSECUTIVE_BOT_BLOCKS >= 5:
+                        _trigger_stop("YouTube bot-check (Sign in to confirm you're not a bot) hit 5 times in a row. Stopping immediately to protect IP/cookies.")
+                    raise RuntimeError(f"yt-dlp bot-check #{_CONSECUTIVE_BOT_BLOCKS} (cookies={tried_cookies}): {err_s[:120]}")
                 if idx_c == len(order) - 1:
                     _LAST_DL_TS = time.time()
                     raise RuntimeError(f"yt-dlp failed (cookies={tried_cookies}): {err_s[:120]}")
@@ -549,6 +572,7 @@ def main():
     ok = 0
     failed = 0
     rate_limited = 0
+    consecutive_gemini_dead = 0
     t_all = time.time()
 
     with ThreadPoolExecutor(max_workers=max(1, args.workers)) as ex:
@@ -558,6 +582,7 @@ def main():
             v, status, detail, elapsed = fut.result()
             if status == "ok":
                 ok += 1
+                consecutive_gemini_dead = 0
                 rate_hr = ok / max(1e-4, (time.time() - t_all) / 3600.0)
                 print(f"[{idx}/{len(todo)}] OK ({elapsed:.1f}s) {v} | {detail} | {rate_hr:.1f} vids/hr | {title[:45]}", flush=True)
             elif status == "rate_limited":
@@ -565,9 +590,23 @@ def main():
                 print(f"[{idx}/{len(todo)}] RATE_LIMIT ({elapsed:.1f}s) {v} | {detail}", flush=True)
             else:
                 failed += 1
-                print(f"[{idx}/{len(todo)}] FAIL ({elapsed:.1f}s) {v} | {detail}", flush=True)
+                if "AUTO-STOPPED" not in detail:
+                    print(f"[{idx}/{len(todo)}] FAIL ({elapsed:.1f}s) {v} | {detail}", flush=True)
+                if "slots are dead" in detail:
+                    consecutive_gemini_dead += 1
+                    if consecutive_gemini_dead >= 3:
+                        _trigger_stop("All Gemini (key, model) slots returned dead/429 3 times in a row. Stopping immediately until quota resets.")
+                else:
+                    consecutive_gemini_dead = 0
+            if _STOP_EVENT.is_set():
+                for pending_f in fut_map:
+                    pending_f.cancel()
+                break
 
     print(f"[GeminiAudio FINISHED] OK={ok} | RateLimited={rate_limited} | Failed={failed} | Elapsed={(time.time()-t_all)/60:.1f}m", flush=True)
+    if _STOP_EVENT.is_set():
+        print(f"[GeminiAudio STOPPED EARLY] {_STOP_REASON}", flush=True)
+        sys.exit(2)
 
 
 if __name__ == "__main__":
