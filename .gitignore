@@ -123,3 +123,13 @@ backend/cache/temp_gemini_audio/
 backend/cache/gemini_audio_done/
 backend/cache/gemini_audio_skipped.json
 backend/cache/yt_durations_cache.json
+
+# Local figures/sheikhs export & transcribe queues
+backend/cache/figures_export/
+backend/cache/foreign_audio_retranscribe_queue.json
+backend/cache/retranscribe_queue.json
+backend/cache/islamic_figures_index.json
+backend/cache/sheikhs_index.json
+extract_islamic_figures.py
+extract_sheikhs.py
+split_figures_export.py
