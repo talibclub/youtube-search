@@ -274,13 +274,21 @@ def search():
         analyze_vague_query_ai,
         rerank_candidates_ai,
     )
-    from backend.utils.search_db import search_sqlite_fts, search_vector
+    from backend.utils.search_db import search_sqlite_fts, search_sqlite_fts_grouped, search_vector
 
     data = request.get_json() or {}
     video_ids = data.get("video_ids", [])
     query = sanitize_input(data.get("query", ""))
     mode = sanitize_input(data.get("mode", "exact")).lower()  # "exact", "smart", or "ai"
     channel_name = sanitize_input(data.get("channel_name", "")) or "@AssabiqoonPublisher"
+    try:
+        page = max(1, int(data.get("page", 1)))
+    except Exception:
+        page = 1
+    try:
+        page_size = min(100, max(10, int(data.get("page_size", 25))))
+    except Exception:
+        page_size = 25
 
     if not query:
         raise ValueError("query parameter is required")
@@ -289,11 +297,24 @@ def search():
     norm_query = normalize_text(query)
     vid_filter = video_ids if video_ids else None
 
-    # Fast Search Cache (returns repeat / popular searches in <0.05s with 0 API calls)
+    def _paginate_payload(full_payload: dict) -> dict:
+        all_res = full_payload.get("results") or []
+        start_i = (page - 1) * page_size
+        end_i = start_i + page_size
+        return {
+            **full_payload,
+            "results": all_res[start_i:end_i],
+            "total_videos": len(all_res),
+            "page": page,
+            "page_size": page_size,
+            "has_more": end_i < len(all_res),
+        }
+
+    # Fast Search Cache (returns repeat / paginated searches in <0.05s with 0 DB/API calls)
     cache_key = (channel_name, mode, raw_lower, tuple(sorted(vid_filter)) if (vid_filter and len(vid_filter) <= 20) else (len(vid_filter) if vid_filter else 0))
     cached_resp = _search_cache_get(cache_key)
     if cached_resp is not None:
-        return jsonify(cached_resp), 200
+        return jsonify(_paginate_payload(cached_resp)), 200
 
     # Load video metadata map (cached in-memory per channel for 10 min to avoid re-reading 5000 videos per search)
     video_meta_map = _get_cached_video_meta_map(channel_name)
@@ -548,9 +569,10 @@ def search():
     has_vec_backend = bool((os.environ.get("PINECONE_HOST") and os.environ.get("PINECONE_API_KEY")) or (os.environ.get("TURSO_DATABASE_URL") and "turso.io" in os.environ.get("TURSO_DATABASE_URL", "")))
 
     def _run_primary_fts():
-        res = search_sqlite_fts(cross_script_terms, limit=60, video_ids=vid_filter, exact_only=True)
+        # GROUP BY video_id finds ALL matching videos across the entire 3,459-video channel in 1 fast query!
+        res = search_sqlite_fts_grouped(cross_script_terms, video_ids=vid_filter, exact_only=True)
         if not res:
-            res = search_sqlite_fts(cross_script_terms, limit=60, video_ids=vid_filter, exact_only=False)
+            res = search_sqlite_fts_grouped(cross_script_terms, video_ids=vid_filter, exact_only=False)
         return res
 
     def _run_smart_vector():
@@ -580,7 +602,7 @@ def search():
     import re as _re_sc
     def _strip_thai_marks(s: str) -> str:
         return _re_sc.sub(r"[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]", "", normalize_text(s)).strip()
-    loose_query_tokens = [t for t in _strip_thai_marks(query).split() if len(t) >= 2]
+    loose_query_tokens = [t for t in _strip_thai_marks(query).split() if len(t) >= 4]
 
     def classify_and_add(source_results, source_kind):
         for item in source_results:
@@ -591,8 +613,11 @@ def search():
                     "matches": [],
                     "exact_hits": 0,
                     "norm_hits": 0,
+                    "hit_count": int(item.get("hit_count") or len(item.get("matches") or [])),
                     "best_match_score": 0.0,
                 }
+            else:
+                merged[vid]["hit_count"] = max(merged[vid]["hit_count"], int(item.get("hit_count") or 0))
 
             existing_starts = {round(m["start"], 1) for m in merged[vid]["matches"]}
             for match in item["matches"]:
@@ -622,7 +647,7 @@ def search():
                     m_score = 88.0
                     merged[vid]["norm_hits"] += 1
                 elif mode == "exact":
-                    # In strict exact mode, drop segments that don't actually contain the query or its Thai/Arabic equivalent
+                    # In strict exact mode, drop false trigram collisions (e.g. รบา inside รัฐบาล)
                     continue
                 elif source_kind == "semantic":
                     m_type = "semantic"
@@ -644,14 +669,14 @@ def search():
     classify_and_add(synonym_results, "synonym")
     classify_and_add(vector_results, "semantic")
 
-    # Build final ranked list with Title Match Boost & Topic Density Boost
+    # Build final ranked list across ALL matching videos (paginated on output)
     results = []
     for vid, entry in merged.items():
         if not entry["matches"]:
             continue
 
-        # Sort matches inside each video: exact first, then chronological
         entry["matches"].sort(key=lambda m: (-m["score"], m["start"]))
+        total_clip_hits = max(entry["hit_count"], len(entry["matches"]))
 
         meta = video_meta_map.get(vid, {})
         title = meta.get("title", "")
@@ -664,14 +689,10 @@ def search():
             )
         )
 
-        # Final video relevance score:
-        # 1. Best match tier (100 exact, 92 normalized, 78 synonym/fuzzy)
-        # 2. Title relevance bonus (+18 if title directly mentions the topic)
-        # 3. Topic density bonus (+min(12, count * 2) for videos discussing the topic repeatedly)
         rank_score = (
             entry["best_match_score"]
             + (18.0 if title_matched else 0.0)
-            + min(12.0, len(entry["matches"]) * 2.0)
+            + min(15.0, total_clip_hits * 1.5)
         )
 
         results.append({
@@ -679,19 +700,18 @@ def search():
             "title": title or None,
             "thumbnail": meta.get("thumbnail") or f"https://img.youtube.com/vi/{vid}/mqdefault.jpg",
             "title_matched": title_matched,
-            "match_count": len(entry["matches"]),
+            "match_count": total_clip_hits,
             "max_score": round(min(100.0, entry["best_match_score"]), 1),
             "best_score": round(min(100.0, entry["best_match_score"]), 1),
             "_rank_score": rank_score,
-            "matches": entry["matches"][:10],
+            "matches": entry["matches"][:5],
         })
 
     results.sort(key=lambda x: x["_rank_score"], reverse=True)
-    results = results[:40]
     for r in results:
         r.pop("_rank_score", None)
 
-    logger.info(f"Search complete [{mode}]: '{query}' — {len(results)} targeted videos returned.")
+    logger.info(f"Search complete [{mode}]: '{query}' — {len(results)} total videos matched (page {page}/{page_size}).")
     resp_payload = {
         "query": query,
         "mode": mode,
@@ -700,7 +720,26 @@ def search():
     }
     if results:
         _search_cache_set(cache_key, resp_payload)
-    return jsonify(resp_payload), 200
+    return jsonify(_paginate_payload(resp_payload)), 200
+
+
+@app.route("/api/video-matches", methods=["POST"])
+@limiter.limit("60 per minute")
+def video_matches():
+    """Lazy-load ALL matching timestamps inside a single video on user click."""
+    from backend.utils.search import get_local_synonyms
+    from backend.utils.search_db import fetch_video_keyword_matches
+
+    data = request.get_json() or {}
+    video_id = sanitize_input(data.get("video_id", ""))
+    query = sanitize_input(data.get("query", ""))
+    expanded = data.get("expanded_queries") or []
+    if not video_id or not query:
+        return jsonify({"error": "video_id and query are required"}), 400
+
+    terms = list(dict.fromkeys([query] + [str(x) for x in expanded if x] + get_local_synonyms(query, include_english=False)))
+    matches = fetch_video_keyword_matches(video_id, terms, limit=80)
+    return jsonify({"video_id": video_id, "match_count": len(matches), "matches": matches}), 200
 
 
 @app.route("/api/summarize-video", methods=["POST"])

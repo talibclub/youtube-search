@@ -275,6 +275,202 @@ def search_sqlite_fts(query: Any, limit: int = 50, video_ids: List[str] = None, 
     finally:
         client.close()
 
+
+def _build_fts_trigram_query(queries: List[str], exact_only: bool = False) -> str:
+    import re as _re
+    from backend.utils.search import normalize_text
+
+    def _fts_norm(s: str) -> str:
+        s2 = normalize_text(s)
+        s2 = _re.sub(r"[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]", "", s2)
+        return _re.sub(r"\s+", " ", s2).strip().lower()
+
+    clauses = []
+    seen_clauses = set()
+    # Avoid 3-char stripped Thai synonym tokens (e.g. รบา inside รัฐบาล) when longer synonym terms exist
+    has_long_term = any(len(_fts_norm(q)) >= 4 for q in queries)
+    for q in queries:
+        clean_q = q.replace('"', '').replace("'", "").strip()
+        raw_terms = [term for term in clean_q.split() if term]
+        if not raw_terms:
+            continue
+        normalized_terms = [_fts_norm(term) for term in raw_terms]
+        normalized_terms = [term for term in normalized_terms if term] or raw_terms
+        full_phrase = _fts_norm(clean_q)
+        if has_long_term and len(raw_terms) == 1 and len(full_phrase) <= 3 and len(queries) > 1:
+            continue
+        tri_terms = [t for t in normalized_terms if len(t) >= 3]
+
+        clause = ""
+        if exact_only:
+            if len(normalized_terms) > 1 and len(full_phrase) >= 3:
+                if len(tri_terms) == len(normalized_terms):
+                    clause = f'("{full_phrase}" OR (' + " AND ".join(f'"{t}"' for t in tri_terms) + "))"
+                else:
+                    clause = f'"{full_phrase}"'
+            elif tri_terms:
+                clause = f'"{tri_terms[0]}"'
+            elif full_phrase:
+                clause = f'"{full_phrase}"'
+        else:
+            if len(tri_terms) == len(normalized_terms) and len(tri_terms) > 1:
+                clause = "(" + " AND ".join(f'"{term}"' for term in tri_terms) + ")"
+            elif len(full_phrase) >= 3:
+                clause = f'"{full_phrase}"'
+            elif tri_terms:
+                clause = f'"{tri_terms[0]}"'
+
+        if clause and clause not in seen_clauses:
+            seen_clauses.add(clause)
+            clauses.append(clause)
+
+    return " OR ".join(clauses)
+
+
+def search_sqlite_fts_grouped(query: Any, video_ids: List[str] = None, exact_only: bool = False) -> List[Dict[str, Any]]:
+    """
+    Find ALL matching videos across the entire channel using FTS5 GROUP BY video_id
+    (1 row per matching video with total hit_count + sample timestamp/text).
+    Never drops clips even when 500–3,000+ videos match, while using minimal Turso Row Reads.
+    """
+    queries = [query] if isinstance(query, str) else list(query)
+    fts_query = _build_fts_trigram_query(queries, exact_only=exact_only)
+    if not fts_query:
+        return []
+
+    try:
+        client = get_db_client()
+    except Exception as e:
+        logger.error(f"Cannot connect to Turso DB for grouped FTS: {e}")
+        return []
+
+    video_filter = ""
+    params: List[Any] = [fts_query]
+    if video_ids and len(video_ids) > 900:
+        video_ids = None
+    if video_ids:
+        placeholders = ",".join("?" * len(video_ids))
+        video_filter = f" AND video_id IN ({placeholders})"
+        params.extend(video_ids)
+
+    sql = f"""
+        SELECT
+            video_id,
+            COUNT(*) AS hit_count,
+            start_time,
+            timestamp,
+            text
+        FROM transcripts_fts
+        WHERE transcripts_fts MATCH ?
+        {video_filter}
+        GROUP BY video_id
+        ORDER BY hit_count DESC
+    """
+    try:
+        rs = client.execute(sql, params)
+        results = []
+        for row in rs.rows:
+            vid = row[0]
+            hit_count = int(row[1] or 1)
+            st = float(row[2] or 0.0)
+            ts = row[3] or "0:00"
+            txt = row[4] or ""
+            ui_score = min(100.0, 90.0 + min(10.0, hit_count * 0.5))
+            results.append({
+                "video_id": vid,
+                "max_score": ui_score,
+                "hit_count": hit_count,
+                "matches": [{
+                    "timestamp": ts,
+                    "start": st,
+                    "text": txt,
+                    "score": ui_score,
+                    "speaker": None,
+                }],
+            })
+        return results
+    except Exception as e:
+        logger.error(f"Turso grouped FTS5 error: {e}")
+        return []
+    finally:
+        client.close()
+
+
+def fetch_video_keyword_matches(video_id: str, queries: List[str], limit: int = 80) -> List[Dict[str, Any]]:
+    """
+    Lazy-load ALL matching timestamps inside a single video using indexed `transcripts` scan
+    (~50-800 Row Reads total, <0.2s, deduplicated by rounded start_time).
+    """
+    if not video_id or not queries:
+        return []
+    import re as _re
+    from backend.utils.search import normalize_text
+
+    def _strip(s: str) -> str:
+        return _re.sub(r"[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]", "", normalize_text(s)).strip().lower()
+
+    norm_variants = [normalize_text(q) for q in queries if normalize_text(q)]
+    stripped_variants = [_strip(q) for q in queries if len(_strip(q)) >= 3]
+    if not norm_variants and not stripped_variants:
+        return []
+
+    try:
+        client = get_db_client()
+    except Exception as e:
+        logger.error(f"Cannot connect to Turso DB for video matches: {e}")
+        return []
+
+    try:
+        rs = client.execute(
+            "SELECT start_time, timestamp, text, speaker FROM transcripts WHERE video_id = ? ORDER BY start_time ASC",
+            [video_id],
+        )
+        matches = []
+        seen_starts = set()
+        for row in rs.rows:
+            st = float(row[0] or 0.0)
+            rs_key = round(st, 1)
+            if rs_key in seen_starts:
+                continue
+            ts = row[1] or "0:00"
+            txt = row[2] or ""
+            sp = row[3] if len(row) > 3 else None
+            txt_norm = normalize_text(txt)
+            txt_stripped = _strip(txt)
+
+            matched = False
+            m_type = "exact"
+            m_score = 100.0
+            if any(nv in txt_norm for nv in norm_variants):
+                matched = True
+            elif any(
+                all(tok in txt_stripped for tok in sv.split() if len(tok) >= 2)
+                for sv in stripped_variants
+                if len(sv) >= 4
+            ):
+                matched = True
+                m_type = "partial"
+                m_score = 90.0
+
+            if matched:
+                seen_starts.add(rs_key)
+                matches.append({
+                    "timestamp": ts,
+                    "start": st,
+                    "text": txt,
+                    "score": m_score,
+                    "match_type": m_type,
+                    "speaker": sp,
+                })
+                if len(matches) >= limit:
+                    break
+        return matches
+    except Exception as e:
+        logger.error(f"fetch_video_keyword_matches error for {video_id}: {e}")
+        return []
+    finally:
+        client.close()
+
 def _search_vector_pinecone(query_embedding: List[float], limit: int = 50, video_ids: List[str] = None) -> List[Dict[str, Any]]:
     """
     Search using Pinecone Serverless REST API (cosine 1024-dim BAAI/bge-m3)

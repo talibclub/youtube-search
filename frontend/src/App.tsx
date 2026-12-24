@@ -119,6 +119,11 @@ export function App() {
   const [expandedTerms, setExpandedTerms] = useState<string[]>([]);
   const [hasSearched, setHasSearched] = useState<boolean>(false);
   const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
+  const [totalSearchVideos, setTotalSearchVideos] = useState<number>(0);
+  const [searchPage, setSearchPage] = useState<number>(1);
+  const [hasMoreResults, setHasMoreResults] = useState<boolean>(false);
+  const [loadingMore, setLoadingMore] = useState<boolean>(false);
+  const [loadingClipMatches, setLoadingClipMatches] = useState<Record<string, boolean>>({});
   const [searchHistory, setSearchHistory] = useLocalStorage<string[]>("search_history", []);
 
   const [loading, setLoading] = useState<boolean>(false);
@@ -331,6 +336,9 @@ export function App() {
     setError(null);
     setAiHint(null);
     setExpandedTerms([]);
+    setSearchPage(1);
+    setHasMoreResults(false);
+    setTotalSearchVideos(0);
 
     const isSearchAll =
       videos.length === 0 || selectedVideoIds.length === 0 || selectedVideoIds.length === videos.length;
@@ -344,6 +352,8 @@ export function App() {
           query: queryToUse,
           mode: modeToUse,
           channel_name: channelName.trim(),
+          page: 1,
+          page_size: 25,
         }),
       });
 
@@ -358,6 +368,9 @@ export function App() {
 
       const results = data.results || [];
       setSearchResults(results);
+      setTotalSearchVideos(typeof data.total_videos === "number" ? data.total_videos : results.length);
+      setHasMoreResults(Boolean(data.has_more));
+      setSearchPage(1);
       setAiHint(data.ai_hint || null);
       setExpandedTerms(Array.isArray(data.expanded_queries) ? data.expanded_queries : []);
 
@@ -368,6 +381,73 @@ export function App() {
       addToast("การค้นหาล้มเหลว", "error");
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleLoadMoreResults = async () => {
+    if (loadingMore || !hasMoreResults || !searchQuery.trim()) return;
+    setLoadingMore(true);
+    const nextPage = searchPage + 1;
+    const isSearchAll =
+      videos.length === 0 || selectedVideoIds.length === 0 || selectedVideoIds.length === videos.length;
+    try {
+      const response = await fetch(`${API_BASE}/api/search`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          video_ids: isSearchAll ? [] : selectedVideoIds,
+          query: searchQuery.trim(),
+          mode: searchMode,
+          channel_name: channelName.trim(),
+          page: nextPage,
+          page_size: 25,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "โหลดเพิ่มเติมไม่สำเร็จ");
+      const more: SearchResult[] = data.results || [];
+      setSearchResults((prev) => {
+        const seen = new Set(prev.map((r) => r.video_id));
+        return [...prev, ...more.filter((r) => !seen.has(r.video_id))];
+      });
+      setSearchPage(nextPage);
+      setHasMoreResults(Boolean(data.has_more));
+      if (typeof data.total_videos === "number") setTotalSearchVideos(data.total_videos);
+    } catch (err: any) {
+      addToast(err.message || "โหลดเพิ่มเติมไม่สำเร็จ", "error");
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  const handleLoadAllClipMatches = async (videoId: string) => {
+    if (loadingClipMatches[videoId] || !searchQuery.trim()) return;
+    setLoadingClipMatches((prev) => ({ ...prev, [videoId]: true }));
+    try {
+      const response = await fetch(`${API_BASE}/api/video-matches`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          video_id: videoId,
+          query: searchQuery.trim(),
+          expanded_queries: expandedTerms,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "โหลดจุดเวลาไม่สำเร็จ");
+      if (Array.isArray(data.matches) && data.matches.length > 0) {
+        setSearchResults((prev) =>
+          prev.map((r) =>
+            r.video_id === videoId
+              ? { ...r, matches: data.matches, match_count: data.matches.length }
+              : r
+          )
+        );
+      }
+    } catch (err: any) {
+      addToast(err.message || "โหลดจุดเวลาไม่สำเร็จ", "error");
+    } finally {
+      setLoadingClipMatches((prev) => ({ ...prev, [videoId]: false }));
     }
   };
 
@@ -1032,7 +1112,12 @@ export function App() {
             {!loading && searchResults.length > 0 && (
               <>
                 <div className="results-header">
-                  <span>พบผลลัพธ์ทั้งหมด {searchResults.length} วิดีโอ</span>
+                  <span>
+                    พบผลลัพธ์ทั้งหมด {(totalSearchVideos || searchResults.length).toLocaleString()} วิดีโอ
+                    {totalSearchVideos > searchResults.length
+                      ? ` (กำลังแสดง ${searchResults.length.toLocaleString()})`
+                      : ""}
+                  </span>
                 </div>
 
                 {searchResults.map((result) => {
@@ -1188,10 +1273,38 @@ export function App() {
                             </div>
                           );
                         })}
+                        {(result.match_count || 0) > result.matches.length && (
+                          <div style={{ marginTop: "0.5rem" }}>
+                            <button
+                              type="button"
+                              className="action-btn"
+                              disabled={Boolean(loadingClipMatches[result.video_id])}
+                              onClick={() => handleLoadAllClipMatches(result.video_id)}
+                            >
+                              {loadingClipMatches[result.video_id]
+                                ? "กำลังโหลดทุกจุดเวลา..."
+                                : `ดูทุกจุดที่พูดในคลิปนี้ (${result.match_count} จุด)`}
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </article>
                   );
                 })}
+                {hasMoreResults && (
+                  <div style={{ textAlign: "center", margin: "1.25rem 0" }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={loadingMore}
+                      onClick={handleLoadMoreResults}
+                    >
+                      {loadingMore
+                        ? "กำลังโหลดเพิ่มเติม..."
+                        : `ดูคลิปเพิ่มเติม (+25 วิดีโอ · เหลืออีก ${(totalSearchVideos - searchResults.length).toLocaleString()} วิดีโอ)`}
+                    </button>
+                  </div>
+                )}
               </>
             )}
 
