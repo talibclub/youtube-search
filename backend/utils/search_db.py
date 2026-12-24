@@ -272,7 +272,7 @@ def _search_vector_pinecone(query_embedding: List[float], limit: int = 50, video
     if not pc_host or not pc_key or not query_embedding:
         return []
 
-    top_k = min(max(limit * 2, 20), 60)
+    top_k = min(max(limit * 2, 15), 40)
     body: Dict[str, Any] = {
         "vector": query_embedding,
         "topK": top_k,
@@ -290,7 +290,7 @@ def _search_vector_pinecone(query_embedding: List[float], limit: int = 50, video
                 "X-Pinecone-API-Version": "2025-01",
             },
             json=body,
-            timeout=15,
+            timeout=10,
         )
         resp.raise_for_status()
         matches = resp.json().get("matches") or []
@@ -299,20 +299,27 @@ def _search_vector_pinecone(query_embedding: List[float], limit: int = 50, video
         return []
 
     hits = []
+    seen_pairs = set()
     for m in matches:
         meta = m.get("metadata") or {}
         vid = meta.get("v")
         st = meta.get("s")
         if not vid or st is None:
             continue
+        pair = (vid, round(float(st), 1))
+        if pair in seen_pairs:
+            continue
+        seen_pairs.add(pair)
         cos_sim = float(m.get("score") or 0.0)
         score = max(0.0, min(100.0, ((cos_sim + 1.0) / 2.0) * 100.0))
         hits.append((vid, float(st), score))
+        if len(hits) >= min(limit * 2, 30):
+            break
 
     if not hits:
         return []
 
-    # Hydrate timestamp, text, speaker from Turso in 1 fast batch (~40 indexed lookups)
+    # Hydrate timestamp, text, speaker from Turso in ONE single SQL query (UNION ALL)
     try:
         client = get_db_client()
     except Exception as e:
@@ -320,14 +327,17 @@ def _search_vector_pinecone(query_embedding: List[float], limit: int = 50, video
         return []
 
     try:
-        stmts = [
-            libsql_client.Statement(
-                "SELECT timestamp, text, speaker FROM transcripts WHERE video_id = ? AND start_time >= ? ORDER BY start_time ASC LIMIT 1",
-                [vid, max(0.0, st - 0.5)],
+        parts = []
+        params: List[Any] = []
+        for idx_h, (vid, st, _) in enumerate(hits):
+            parts.append(
+                f"SELECT {idx_h} AS h_idx, timestamp, text, speaker FROM ("
+                "SELECT timestamp, text, speaker FROM transcripts "
+                "WHERE video_id = ? AND start_time >= ? ORDER BY start_time ASC LIMIT 1)"
             )
-            for (vid, st, _) in hits
-        ]
-        batch_rs = client.batch(stmts)
+            params.extend([vid, max(0.0, st - 0.5)])
+        rs = client.execute(" UNION ALL ".join(parts), params)
+        hydrated = {int(row[0]): (row[1], row[2], row[3] if len(row) > 3 else None) for row in rs.rows}
     except Exception as e:
         logger.error(f"Turso hydration error for Pinecone hits: {e}")
         return []
@@ -335,13 +345,11 @@ def _search_vector_pinecone(query_embedding: List[float], limit: int = 50, video
         client.close()
 
     grouped_results: Dict[str, Dict[str, Any]] = {}
-    for (vid, st, score), rs in zip(hits, batch_rs):
-        if not rs.rows:
+    for idx_h, (vid, st, score) in enumerate(hits):
+        info = hydrated.get(idx_h)
+        if not info:
             continue
-        row = rs.rows[0]
-        timestamp = row[0]
-        text = row[1]
-        speaker = row[2] if len(row) > 2 else None
+        timestamp, text, speaker = info
 
         if vid not in grouped_results:
             grouped_results[vid] = {

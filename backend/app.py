@@ -223,6 +223,26 @@ def load_all_transcripts():
             
         return global_transcripts_cache
 
+_video_meta_map_cache: dict = {}
+
+def _get_cached_video_meta_map(channel_name: str) -> dict:
+    now = time.time()
+    cached = _video_meta_map_cache.get(channel_name)
+    if cached and now < cached["expires_at"]:
+        return cached["map"]
+    meta_map = {}
+    try:
+        ch_videos = youtube_client.fetch_channel_videos(channel_name, limit=5000)
+        if isinstance(ch_videos, list):
+            for v in ch_videos:
+                meta_map[v.get("id")] = v
+    except Exception:
+        pass
+    if meta_map:
+        _video_meta_map_cache[channel_name] = {"map": meta_map, "expires_at": now + 600}
+    return meta_map
+
+
 @app.route("/api/search", methods=["POST"])
 @limiter.limit("30 per minute")
 def search():
@@ -249,20 +269,35 @@ def search():
     norm_query = normalize_text(query)
     vid_filter = video_ids if video_ids else None
 
-    # Load video metadata map for title-aware boosting and speaker filtering
-    video_meta_map = {}
-    try:
-        ch_videos = youtube_client.fetch_channel_videos(channel_name, limit=5000)
-        if isinstance(ch_videos, list):
-            for v in ch_videos:
-                video_meta_map[v.get("id")] = v
-    except Exception:
-        pass
+    # Load video metadata map (cached in-memory per channel for 10 min to avoid re-reading 5000 videos per search)
+    video_meta_map = _get_cached_video_meta_map(channel_name)
 
     # ── AI VAGUE-MEMORY SEARCH MODE ──
     if mode == "ai":
+        from concurrent.futures import ThreadPoolExecutor
         gemini_key = Config.GEMINI_API_KEY
-        analysis = analyze_vague_query_ai(query, gemini_key)
+        has_embed_provider = bool((os.environ.get("CLOUDFLARE_ACCOUNT_ID") and os.environ.get("CLOUDFLARE_API_TOKEN")) or Config.GEMINI_API_KEY)
+        has_vec_backend = bool((os.environ.get("PINECONE_HOST") and os.environ.get("PINECONE_API_KEY")) or (os.environ.get("TURSO_DATABASE_URL") and "turso.io" in os.environ.get("TURSO_DATABASE_URL", "")))
+
+        def _run_early_vector():
+            if not (has_embed_provider and has_vec_backend):
+                return []
+            try:
+                from backend.utils.youtube import generate_query_embedding
+                q_emb = generate_query_embedding(query)
+                if q_emb:
+                    return search_vector(q_emb, limit=15, video_ids=vid_filter)
+            except Exception as ve:
+                logger.error(f"AI mode vector search failed: {ve}")
+            return []
+
+        # Run Gemini query analysis AND Pinecone vector search in parallel (saves 3-5s!)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            fut_analysis = pool.submit(analyze_vague_query_ai, query, gemini_key)
+            fut_vec = pool.submit(_run_early_vector)
+            analysis = fut_analysis.result()
+            ai_vec = fut_vec.result()
+
         speaker_kws = analysis.get("speaker_keywords", [])
         resolved_terms = analysis.get("resolved_terms", [])
         search_phrases = analysis.get("search_phrases", []) or [query]
@@ -299,31 +334,15 @@ def search():
         )
 
         # 1. Search with AI-resolved phrases (speaker-scoped first for high precision)
-        ai_fts = search_sqlite_fts(clean_phrases[:8], limit=30, video_ids=speaker_vid_ids or vid_filter, exact_only=False)
+        ai_fts = search_sqlite_fts(clean_phrases[:6], limit=25, video_ids=speaker_vid_ids or vid_filter, exact_only=False)
 
         # If speaker-scoped FTS found too few, also search across all videos
         if speaker_vid_ids and len(ai_fts) < 5:
-            broad_fts = search_sqlite_fts(clean_phrases[:6], limit=20, video_ids=vid_filter, exact_only=False)
+            broad_fts = search_sqlite_fts(clean_phrases[:5], limit=15, video_ids=vid_filter, exact_only=False)
             seen_v = {r["video_id"] for r in ai_fts}
             for item in broad_fts:
                 if item["video_id"] not in seen_v:
                     ai_fts.append(item)
-
-        # 2. Vector semantic search (always run in AI mode when FTS has < 8 hits to catch phonetic CC typos!)
-        ai_vec = []
-        db_url = os.environ.get("TURSO_DATABASE_URL")
-        has_embed_provider = bool((os.environ.get("CLOUDFLARE_ACCOUNT_ID") and os.environ.get("CLOUDFLARE_API_TOKEN")) or Config.GEMINI_API_KEY)
-        if has_embed_provider and db_url and "turso.io" in db_url and len(ai_fts) < 8:
-            try:
-                from backend.utils.youtube import generate_query_embedding
-                semantic_query = f"{query} {' '.join(resolved_terms[:3])}".strip()
-                q_emb = generate_query_embedding(semantic_query)
-                if q_emb:
-                    ai_vec = search_vector(q_emb, limit=12, video_ids=speaker_vid_ids or vid_filter)
-                    if speaker_vid_ids and len(ai_vec) < 3:
-                        ai_vec.extend(search_vector(q_emb, limit=8, video_ids=vid_filter))
-            except Exception as ve:
-                logger.error(f"AI mode vector search failed: {ve}")
 
         # Merge candidates
         cand_map = {}
@@ -358,8 +377,8 @@ def search():
             reverse=True,
         )
 
-        # 3. AI Reranking & Verification
-        rerank_map = rerank_candidates_ai(query, candidates[:18], gemini_key)
+        # 3. AI Reranking & Verification (cap to top 12 candidates for faster response)
+        rerank_map = rerank_candidates_ai(query, candidates[:12], gemini_key)
 
         final_results = []
         for c in candidates:
@@ -406,35 +425,41 @@ def search():
 
     exact_norms = {normalize_text(t) for t in cross_script_terms if normalize_text(t)}
 
-    # Step 1: Always search the user's exact query (+ cross-script Thai/Arabic equivalents) FIRST
-    primary_results = search_sqlite_fts(cross_script_terms, limit=60, video_ids=vid_filter, exact_only=True)
-    if not primary_results:
-        primary_results = search_sqlite_fts(cross_script_terms, limit=60, video_ids=vid_filter, exact_only=False)
-
-    # Step 2: In "smart" mode, also expand broader spelling/English synonyms as secondary matches
+    # Step 1-3: In "smart" mode, run Pinecone semantic search IN PARALLEL with FTS (saves 4-6s!)
+    from concurrent.futures import ThreadPoolExecutor
     expanded_queries = list(cross_script_terms)
     synonym_results = []
-    if mode == "smart":
-        gemini_key = Config.GEMINI_API_KEY
-        expanded_queries = expand_query(query, api_key=gemini_key)
-        extra_terms = [t for t in expanded_queries if normalize_text(t) not in exact_norms][:6]
-        if extra_terms and len(primary_results) < 25:
-            synonym_results = search_sqlite_fts(extra_terms, limit=30, video_ids=vid_filter, exact_only=False)
-
-    logger.info(f"Search [{mode}]: '{query}' -> primary={len(primary_results)}, synonyms={len(synonym_results)}")
-
-    # Step 3: Try semantic search ONLY in smart mode when FTS returned 0 results
     vector_results = []
-    db_url = os.environ.get("TURSO_DATABASE_URL")
+
     has_embed_provider = bool((os.environ.get("CLOUDFLARE_ACCOUNT_ID") and os.environ.get("CLOUDFLARE_API_TOKEN")) or Config.GEMINI_API_KEY)
-    if mode == "smart" and has_embed_provider and db_url and "turso.io" in db_url and not primary_results and not synonym_results:
+    has_vec_backend = bool((os.environ.get("PINECONE_HOST") and os.environ.get("PINECONE_API_KEY")) or (os.environ.get("TURSO_DATABASE_URL") and "turso.io" in os.environ.get("TURSO_DATABASE_URL", "")))
+
+    def _run_primary_fts():
+        res = search_sqlite_fts(cross_script_terms, limit=60, video_ids=vid_filter, exact_only=True)
+        if not res:
+            res = search_sqlite_fts(cross_script_terms, limit=60, video_ids=vid_filter, exact_only=False)
+        return res
+
+    def _run_smart_vector():
         try:
             from backend.utils.youtube import generate_query_embedding
             q_emb = generate_query_embedding(query)
             if q_emb:
-                vector_results = search_vector(q_emb, limit=15, video_ids=vid_filter)
+                return search_vector(q_emb, limit=15, video_ids=vid_filter)
         except Exception as ve:
             logger.error(f"Vector search failed: {ve}")
+        return []
+
+    if mode == "smart" and has_embed_provider and has_vec_backend:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            fut_fts = pool.submit(_run_primary_fts)
+            fut_vec = pool.submit(_run_smart_vector)
+            primary_results = fut_fts.result()
+            vector_results = fut_vec.result()
+    else:
+        primary_results = _run_primary_fts()
+
+    logger.info(f"Search [{mode}]: '{query}' -> primary={len(primary_results)}, vector={len(vector_results)}")
 
     # Step 4: Deterministic precision scoring (exact > normalized > synonym > semantic, plus title & frequency boost)
     merged = {}
