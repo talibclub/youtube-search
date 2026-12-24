@@ -212,6 +212,38 @@ def expand_query(query: str, api_key: Optional[str] = None) -> List[str]:
     return terms
 
 
+def _gemini_json_call(prompt: str, api_key: str, timeout: int = 8, temperature: float = 0.2):
+    """Call Gemini REST JSON endpoint fast (at most 2 attempts) so Vercel never stalls."""
+    keys = [k.strip() for k in (os.environ.get("GEMINI_API_KEYS") or "").split(",") if k.strip()]
+    if api_key and api_key not in keys:
+        keys.insert(0, api_key)
+    if not keys:
+        return None
+    attempts = [
+        ("gemini-3.5-flash-lite", keys[0]),
+        ("gemini-3.1-flash-lite-preview", keys[1] if len(keys) > 1 else keys[0]),
+    ]
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "responseMimeType": "application/json",
+            "temperature": temperature,
+        },
+    }
+    for m, k in attempts:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={k}"
+        try:
+            r = requests.post(url, headers={"Content-Type": "application/json"}, json=payload, timeout=timeout)
+            if r.status_code == 200:
+                text = r.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+                if text.startswith("```"):
+                    text = re.sub(r"^```json\s*|```$", "", text, flags=re.MULTILINE).strip()
+                return json.loads(text)
+        except Exception as e:
+            logger.warning(f"Gemini JSON call failed ({m}): {str(e)[:100]}")
+    return None
+
+
 def analyze_vague_query_ai(query: str, api_key: str) -> Dict[str, Any]:
     """
     Use Gemini to understand a vague/descriptive Thai or Arabic memory query:
@@ -224,6 +256,7 @@ def analyze_vague_query_ai(query: str, api_key: str) -> Dict[str, Any]:
         "speaker_keywords": [],
         "resolved_terms": [query],
         "search_phrases": [query],
+        "hyde_quotes": [query],
         "ai_hint": f"กำลังค้นหาเนื้อหาที่เกี่ยวข้องกับ \"{query}\"",
     }
     if not api_key:
@@ -231,55 +264,47 @@ def analyze_vague_query_ai(query: str, api_key: str) -> Dict[str, Any]:
 
     url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
     prompt = f"""คุณคือผู้เชี่ยวชาญด้านอิสลามศึกษา ประวัติศาสตร์อิสลาม และระบบค้นหาซับไตเติ้ล YouTube ภาษาไทย-อาหรับ
-ผู้ใช้พิมพ์คำค้นหาแบบคร่าวๆ หรือจำชื่อเฉพาะไม่ได้:
+ผู้ใช้พิมพ์คำค้นหาแบบคร่าวๆ จากความทรงจำ (ผู้ใช้อาจจำรายละเอียดบางจุดคลาดเคลื่อน เช่น ตัวเลข สถานที่ ชื่อเฉพาะ หรือตัวอย่างประกอบ):
 "{query}"
 
 จงวิเคราะห์คำค้นหานี้แล้วตอบกลับเป็น JSON Object ที่มีโครงสร้างดังนี้เท่านั้น:
 {{
-  "speaker_keywords": ["ชื่ออาจารย์หรือวิทยากรที่ผู้ใช้ระบุ (สั้นๆ เช่น 'อามีน', 'ยูนุส', 'อับดุลวาริซ') หรือ [] ถ้าไม่ได้ระบุ"],
+  "speaker_keywords": ["ชื่ออาจารย์หรือวิทยากรที่ผู้ใช้ระบุ (สั้นๆ เช่น 'อามีน', 'ชารีฟ', 'ยูนุส') หรือ [] ถ้าไม่ได้ระบุ"],
   "resolved_terms": ["ชื่อเฉพาะ/คำศัพท์อิสลามที่ผู้ใช้กำลังนึกถึง ทั้งภาษาไทยและอาหรับ (สูงสุด 5 คำ)"],
   "search_phrases": [
-    "คำหรือวลีสั้นๆ 1-3 คำ ที่น่าจะปรากฏจริงในซับไตเติ้ล YouTube (รวมถึงคำที่ระบบถอดเสียงอัตโนมัติอาจสะกดเพี้ยนตามเสียงพูด เช่น 'มุซัยลิมะฮ์', 'มุซัยละมะ', 'มูไซลิมะ', 'อ้างตัวเป็นนบี', 'นบีปลอม', 'مسيلمة') สูงสุด 10 วลี เรียงจากเฉพาะเจาะจงที่สุดไปกว้างขึ้น"
+    "คำหรือวลีสั้นๆ 1-2 คำ ที่น่าจะปรากฏจริงในซับไตเติ้ล โดยตัดตัวเลขหรือสถานที่ที่อาจจำผิดออก เน้นคำแก่นเรื่องและคำที่อาจารย์มักใช้พูดจริง (เช่น 'เขียนหนังสือ', 'เล่มจบ', 'ดอกเบี้ย', 'การเงิน', 'มุซัยลิมะฮ์') สูงสุด 10 วลี"
   ],
-  "ai_hint": "สรุปสั้นๆ 1 ประโยคภาษาไทยว่า AI เข้าใจว่าผู้ใช้กำลังหาเรื่องอะไร (เช่น 'กำลังค้นหาเรื่อง มุซัยลิมะฮ์ อัลกัซซาบ / ผู้อ้างตัวเป็นนบี ในคลิปของ อ.อามีน')"
+  "hyde_quotes": [
+    "ประโยคภาษาพูดสมมติแบบที่อาจารย์น่าจะพูดจริงในคลิปบรรยาย (2-3 ประโยคคนละมุม) โดยตัดตัวเลขเป๊ะๆ หรือชื่อสถานที่ที่ผู้ใช้อาจจำผิดออก แล้วขยายแก่นเรื่อง/คำที่เกี่ยวข้อง (เช่น ถ้าผู้ใช้จำว่า '40 เล่ม ฟิกฮ์การเงิน บิตคอยน์' ให้แต่งประโยคภาษาพูดเช่น 'มีเชคผู้รู้ท่านหนึ่งเขียนหนังสือคนเดียวหลายสิบเล่มจบเรื่องดอกเบี้ยและการเงิน' และ 'เรื่องดอกเบี้ยและการเงินเป็นฟิตนะห์ที่ใหญ่หลวงมากในยุคปัจจุบัน')"
+  ],
+  "ai_hint": "สรุปสั้นๆ 1 ประโยคภาษาไทยว่า AI เข้าใจว่าผู้ใช้กำลังหาเรื่องอะไร"
 }}
 
 กฎสำคัญ:
-- ห้ามใส่คำกว้างๆ หรือคำนำหน้าลอยๆ เช่น 'อิสลาม', 'ศาสนา', 'อาจารย์', 'พูดเรื่อง', 'จำได้ว่า', 'ผู้', 'คน', 'การ', 'ความ', 'เรื่อง' ใน search_phrases
-- แต่ละวลีใน search_phrases ต้องเป็นคำเฉพาะเจาะจง (เช่น ชื่อบุคคลหลายรูปแบบที่ CC อาจสะกดเพี้ยน, คำกริยา/วลีเฉพาะเหตุการณ์ เช่น 'อ้างตัวเป็นนบี', 'นบีปลอม', 'นบีจอมปลอม', 'ประกาศตัวเป็นนบี')
-- หากผู้ใช้จำชื่อบุคคลหรือเหตุการณ์ไม่ได้ ให้ช่วยนึกชื่อจริงทางประวัติศาสตร์อิสลาม (รวมถึงบุคคลอื่นในเหตุการณ์เดียวกันถ้ามี เช่น อัลอัสวัด อัลอันซี) และใส่คำสะกดหลายแบบที่ CC อาจถอดเสียงผิดได้
+- ห้ามใส่คำกว้างๆ ลอยๆ เช่น 'อิสลาม', 'ศาสนา', 'อาจารย์', 'พูดเรื่อง', 'จำได้ว่า', 'ผู้', 'คน', 'การ', 'ความ', 'เรื่อง' ใน search_phrases
+- ใน hyde_quotes ให้เขียนเป็นภาษาพูดบรรยายศาสนาภาษาไทยที่เป็นธรรมชาติ 2-3 ประโยค ครอบคลุมทั้งแก่นเรื่องหลักและคำพ้อง/หัวข้อใกล้เคียง (เช่น การเงิน <-> ดอกเบี้ย/ธุรกิจ) เพื่อให้ค้นหาด้วย Vector เจอแม้ผู้ใช้จำรายละเอียดปลีกย่อยผิด
 - ตอบเป็น Raw JSON เท่านั้น ห้ามมีข้อความอื่น"""
 
-    payload = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {
-            "responseMimeType": "application/json",
-            "temperature": 0.2,
-            "thinkingConfig": {"thinkingBudget": 0},
-        },
-    }
     try:
-        r = requests.post(url, headers={"Content-Type": "application/json"}, json=payload, timeout=10)
-        if r.status_code == 200:
-            text = r.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
-            if text.startswith("```"):
-                text = re.sub(r"^```json\s*|```$", "", text, flags=re.MULTILINE).strip()
-            parsed = json.loads(text)
-            if isinstance(parsed, dict):
-                return {
-                    "speaker_keywords": [str(x).strip() for x in parsed.get("speaker_keywords", []) if str(x).strip()],
-                    "resolved_terms": [str(x).strip() for x in parsed.get("resolved_terms", []) if str(x).strip()],
-                    "search_phrases": [str(x).strip() for x in parsed.get("search_phrases", []) if str(x).strip()],
-                    "ai_hint": str(parsed.get("ai_hint", "")).strip() or fallback["ai_hint"],
-                }
+        parsed = _gemini_json_call(prompt, api_key, timeout=10, temperature=0.25)
+        if isinstance(parsed, dict):
+            hyde = [str(x).strip() for x in parsed.get("hyde_quotes", []) if str(x).strip()][:3]
+            return {
+                "speaker_keywords": [str(x).strip() for x in parsed.get("speaker_keywords", []) if str(x).strip()],
+                "resolved_terms": [str(x).strip() for x in parsed.get("resolved_terms", []) if str(x).strip()],
+                "search_phrases": [str(x).strip() for x in parsed.get("search_phrases", []) if str(x).strip()],
+                "hyde_quotes": hyde or [query],
+                "ai_hint": str(parsed.get("ai_hint", "")).strip() or fallback["ai_hint"],
+            }
     except Exception as e:
         logger.error(f"analyze_vague_query_ai failed: {e}")
     return fallback
 
 
-def rerank_candidates_ai(query: str, candidates: List[Dict[str, Any]], api_key: str) -> Dict[str, Dict[str, Any]]:
+def rerank_candidates_ai(query: str, candidates: List[Dict[str, Any]], api_key: str, context_map: Dict[tuple, str] = None) -> Dict[str, Dict[str, Any]]:
     """
     Use Gemini to verify and rerank top candidate videos against the user's vague description.
+    Uses surrounding ±35s context when provided so multi-sentence stories are recognized accurately.
     Returns a map: video_id -> {"relevance": 0..100, "reason": "short Thai reason"}.
     """
     if not api_key or not candidates:
@@ -287,53 +312,45 @@ def rerank_candidates_ai(query: str, candidates: List[Dict[str, Any]], api_key: 
 
     url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
     summary_lines = []
-    for c in candidates[:18]:
+    for c in candidates[:15]:
         vid = c["video_id"]
         title = c.get("title") or vid
-        snippets = " | ".join(
-            f"[{m.get('timestamp', '')}] {m.get('text', '')[:120]}"
-            for m in c.get("matches", [])[:3]
-        )
+        snip_parts = []
+        for m in c.get("matches", [])[:2]:
+            ctx_txt = (context_map or {}).get((vid, m.get("start"))) or m.get("text", "")
+            snip_parts.append(f"[{m.get('timestamp', '')}] {ctx_txt[:320]}")
+        snippets = " | ".join(snip_parts)
         summary_lines.append(f"- id: {vid} | title: {title} | snippets: {snippets}")
 
-    prompt = f"""ผู้ใช้กำลังตามหาคลิปวิดีโอจากคำอธิบายนี้:
+    prompt = f"""ผู้ใช้กำลังตามหาคลิปวิดีโอจากความทรงจำคร่าวๆ นี้:
 "{query}"
 
-นี่คือรายการคลิปที่ระบบค้นหามาได้พร้อมข้อความบางส่วนจากซับไตเติ้ล (หมายเหตุ: ซับไตเติ้ลอาจมีการสะกดเพี้ยนตามเสียงพูด):
+นี่คือรายการคลิปที่ระบบค้นหามาได้พร้อมข้อความรอบๆ จุดที่พบ:
 {chr(10).join(summary_lines)}
 
-จงคัดเลือกและให้คะแนนเฉพาะคลิปที่เกี่ยวข้องกับสิ่งที่ผู้ใช้ตามหาจริงๆ (0-100 คะแนน) และอธิบายสั้นๆ 1 ประโยคว่าตรงประเด็นอย่างไร
+กฎการคัดเลือกสำคัญ:
+- ผู้ใช้อาจจำรายละเอียดปลีกย่อยคลาดเคลื่อนได้ (เช่น จำตัวเลขผิดจาก 22 เล่มเป็น 40 เล่ม, จำสถานที่ผิด, หรือจำชื่อหัวข้อใกล้เคียงเช่น บิตคอยน์ vs ดอกเบี้ย/การเงิน)
+- ให้โฟกัสที่ "แก่นเรื่อง / เหตุการณ์ / เนื้อหาหลัก" ที่ตรงกับความทรงจำของผู้ใช้ แม้รายละเอียดบางจุดจะต่างจากที่ผู้ใช้จำ
+- คัดเลือกและให้คะแนนเฉพาะคลิปที่เกี่ยวข้อง (0-100 คะแนน) พร้อมอธิบายสั้นๆ 1 ประโยคว่าตรงประเด็นอย่างไร (ถ้ารายละเอียดในคลิปต่างจากที่ผู้ใช้จำ เช่น 22 เล่มแทน 40 เล่ม ให้ระบุด้วย)
+
 ตอบเป็น JSON Array เท่านั้น:
 [
   {{"video_id": "...", "relevance": 95, "reason": "อธิบายสั้นๆ ภาษาไทยว่าคลิปนี้พูดถึงเรื่องที่หาอย่างไร"}}
 ]
 เรียงจากคะแนนมากไปน้อย ตัดคลิปที่ไม่เกี่ยวออก (คะแนนต่ำกว่า 40 ไม่ต้องส่งกลับมา)"""
 
-    payload = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {
-            "responseMimeType": "application/json",
-            "temperature": 0.1,
-            "thinkingConfig": {"thinkingBudget": 0},
-        },
-    }
     try:
-        r = requests.post(url, headers={"Content-Type": "application/json"}, json=payload, timeout=12)
-        if r.status_code == 200:
-            text = r.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
-            if text.startswith("```"):
-                text = re.sub(r"^```json\s*|```$", "", text, flags=re.MULTILINE).strip()
-            items = json.loads(text)
-            if isinstance(items, list):
-                out = {}
-                for it in items:
-                    vid = it.get("video_id")
-                    if vid:
-                        out[vid] = {
-                            "relevance": float(it.get("relevance", 70)),
-                            "reason": str(it.get("reason", "")).strip(),
-                        }
-                return out
+        items = _gemini_json_call(prompt, api_key, timeout=12, temperature=0.1)
+        if isinstance(items, list):
+            out = {}
+            for it in items:
+                vid = it.get("video_id")
+                if vid:
+                    out[vid] = {
+                        "relevance": float(it.get("relevance", 70)),
+                        "reason": str(it.get("reason", "")).strip(),
+                    }
+            return out
     except Exception as e:
         logger.error(f"rerank_candidates_ai failed: {e}")
     return {}

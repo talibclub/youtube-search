@@ -280,28 +280,12 @@ def search():
         has_embed_provider = bool((os.environ.get("CLOUDFLARE_ACCOUNT_ID") and os.environ.get("CLOUDFLARE_API_TOKEN")) or Config.GEMINI_API_KEY)
         has_vec_backend = bool((os.environ.get("PINECONE_HOST") and os.environ.get("PINECONE_API_KEY")) or (os.environ.get("TURSO_DATABASE_URL") and "turso.io" in os.environ.get("TURSO_DATABASE_URL", "")))
 
-        def _run_early_vector():
-            if not (has_embed_provider and has_vec_backend):
-                return []
-            try:
-                from backend.utils.youtube import generate_query_embedding
-                q_emb = generate_query_embedding(query)
-                if q_emb:
-                    return search_vector(q_emb, limit=15, video_ids=vid_filter)
-            except Exception as ve:
-                logger.error(f"AI mode vector search failed: {ve}")
-            return []
-
-        # Run Gemini query analysis AND Pinecone vector search in parallel (saves 3-5s!)
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            fut_analysis = pool.submit(analyze_vague_query_ai, query, gemini_key)
-            fut_vec = pool.submit(_run_early_vector)
-            analysis = fut_analysis.result()
-            ai_vec = fut_vec.result()
-
+        # Step 1: Analyze vague memory query -> speaker keywords, relaxed FTS phrases, and 2-3 HyDE spoken quotes
+        analysis = analyze_vague_query_ai(query, gemini_key)
         speaker_kws = analysis.get("speaker_keywords", [])
         resolved_terms = analysis.get("resolved_terms", [])
         search_phrases = analysis.get("search_phrases", []) or [query]
+        hyde_quotes = analysis.get("hyde_quotes", []) or [query]
         ai_hint = analysis.get("ai_hint", "")
 
         # Narrow down to matching speaker's videos first if a speaker was mentioned
@@ -331,21 +315,61 @@ def search():
             clean_phrases = search_phrases[:5]
 
         logger.info(
-            f"AI Search: '{query}' | speakers={speaker_kws} ({len(speaker_vid_ids) if speaker_vid_ids else 'all'} vids) | phrases={clean_phrases}"
+            f"AI Search: '{query}' | speakers={speaker_kws} ({len(speaker_vid_ids) if speaker_vid_ids else 'all'} vids) | phrases={clean_phrases} | hyde={len(hyde_quotes)}"
         )
 
-        # 1. Search with AI-resolved phrases (speaker-scoped first for high precision)
-        ai_fts = search_sqlite_fts(clean_phrases[:6], limit=25, video_ids=speaker_vid_ids or vid_filter, exact_only=False)
+        # Step 2: Run fast FTS (no 421-ID IN clause on FTS5!) + Multi-Query HyDE Pinecone IN PARALLEL
+        def _run_ai_fts():
+            # Use exact phrase matching (no slow wildcard* OR scans) and never pass large speaker_vid_ids into FTS5
+            return search_sqlite_fts(clean_phrases[:6], limit=20, video_ids=vid_filter, exact_only=True)
 
-        # If speaker-scoped FTS found too few, also search across all videos
-        if speaker_vid_ids and len(ai_fts) < 5:
-            broad_fts = search_sqlite_fts(clean_phrases[:5], limit=15, video_ids=vid_filter, exact_only=False)
-            seen_v = {r["video_id"] for r in ai_fts}
-            for item in broad_fts:
-                if item["video_id"] not in seen_v:
-                    ai_fts.append(item)
+        def _run_multi_hyde_vector():
+            if not (has_embed_provider and has_vec_backend):
+                return []
+            try:
+                from backend.utils.youtube import generate_query_embeddings_batch
+                vec_texts = list(dict.fromkeys([query] + hyde_quotes[:2]))[:3]
+                embs = generate_query_embeddings_batch(vec_texts)
+                if not embs:
+                    return []
+                # Query Pinecone in parallel for raw query + HyDE quote (2 angles = fast & high recall)
+                with ThreadPoolExecutor(max_workers=len(embs)) as vpool:
+                    futs = [vpool.submit(search_vector, emb, 10, vid_filter) for emb in embs[:2]]
+                    all_lists = [f.result() for f in futs]
+                # Interleave raw-query hits first, then HyDE hits so generic HyDE hits never drown out exact query hits
+                merged_v = {}
+                ordered_ids = []
+                for rank in range(10):
+                    for lst in all_lists:
+                        if rank < len(lst):
+                            item = lst[rank]
+                            vid = item["video_id"]
+                            if vid not in merged_v:
+                                ordered_ids.append(vid)
+                                merged_v[vid] = {
+                                    "video_id": vid,
+                                    "max_score": item["max_score"],
+                                    "matches": list(item["matches"]),
+                                }
+                            else:
+                                merged_v[vid]["max_score"] = max(merged_v[vid]["max_score"], item["max_score"]) + 3.0
+                                seen_s = {round(m["start"], 1) for m in merged_v[vid]["matches"]}
+                                for m in item["matches"]:
+                                    if round(m["start"], 1) not in seen_s:
+                                        seen_s.add(round(m["start"], 1))
+                                        merged_v[vid]["matches"].append(m)
+                return [merged_v[vid] for vid in ordered_ids][:15]
+            except Exception as ve:
+                logger.error(f"AI mode Multi-Query HyDE vector search failed: {ve}")
+            return []
 
-        # Merge candidates
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            fut_fts = pool.submit(_run_ai_fts)
+            fut_vec = pool.submit(_run_multi_hyde_vector)
+            ai_fts = fut_fts.result()
+            ai_vec = fut_vec.result()
+
+        # Merge candidates (boost videos found by BOTH FTS and Pinecone!)
         cand_map = {}
         speaker_vid_set = set(speaker_vid_ids) if speaker_vid_ids else set()
         for source_list, kind in [(ai_fts, "fts"), (ai_vec, "semantic")]:
@@ -359,7 +383,10 @@ def search():
                         "thumbnail": meta.get("thumbnail") or f"https://img.youtube.com/vi/{vid}/mqdefault.jpg",
                         "speaker_matched": vid in speaker_vid_set,
                         "matches": [],
+                        "_kinds": {kind},
                     }
+                else:
+                    cand_map[vid]["_kinds"].add(kind)
                 existing_st = {round(m["start"], 1) for m in cand_map[vid]["matches"]}
                 for m in item["matches"]:
                     rs = round(m["start"], 1)
@@ -371,19 +398,56 @@ def search():
                             "score": round(float(m.get("score", 85.0)), 1),
                         })
 
-        candidates = list(cand_map.values())
-        # Sort preliminarily by speaker match + best match score + hit count so top Pinecone & FTS hits reach reranker
-        candidates.sort(
-            key=lambda c: (
-                1 if c["speaker_matched"] else 0,
-                max((m.get("score", 0.0) for m in c["matches"]), default=0.0),
-                len(c["matches"]),
-            ),
-            reverse=True,
-        )
+        # Build balanced top-15 pool for AI Reranker:
+        # Reserve up to 9 slots for top Pinecone semantic hits + up to 6 slots for top FTS hits
+        # so title-only speaker matches never crowd out true semantic hits (many channel videos omit host names in titles).
+        vec_vids = [item["video_id"] for item in ai_vec]
+        fts_vids = [item["video_id"] for item in ai_fts]
+        top_pool_ids = []
+        seen_pool = set()
+        # Hybrid hits (found by BOTH FTS and Pinecone) go first
+        for vid in vec_vids:
+            if vid in cand_map and len(cand_map[vid].get("_kinds", ())) > 1 and vid not in seen_pool:
+                top_pool_ids.append(vid)
+                seen_pool.add(vid)
+        # Top Pinecone semantic hits (up to 10 total)
+        for vid in vec_vids:
+            if len(top_pool_ids) >= 10:
+                break
+            if vid in cand_map and vid not in seen_pool:
+                top_pool_ids.append(vid)
+                seen_pool.add(vid)
+        # Top FTS hits (fill up to 15 total)
+        for vid in fts_vids:
+            if len(top_pool_ids) >= 15:
+                break
+            if vid in cand_map and vid not in seen_pool:
+                top_pool_ids.append(vid)
+                seen_pool.add(vid)
+        # Append any remaining candidates
+        for vid in cand_map:
+            if vid not in seen_pool:
+                top_pool_ids.append(vid)
+                seen_pool.add(vid)
 
-        # 3. AI Reranking & Verification (top 15 candidates)
-        rerank_map = rerank_candidates_ai(query, candidates[:15], gemini_key)
+        candidates = [cand_map[vid] for vid in top_pool_ids]
+
+        # Step 3: Fetch ±30s surrounding context for top 10 candidates (1 best match each = fast <1s!)
+        context_map = {}
+        try:
+            from backend.utils.search_db import fetch_batch_surrounding_context
+            ctx_items = [
+                {"video_id": c["video_id"], "start": c["matches"][0]["start"], "text": c["matches"][0].get("text", "")}
+                for c in candidates[:10]
+                if c.get("matches")
+            ]
+            if ctx_items:
+                context_map = fetch_batch_surrounding_context(ctx_items, window_seconds=30)
+        except Exception as ce:
+            logger.warning(f"AI mode context fetch skipped: {ce}")
+
+        # AI Reranking & Verification with surrounding context (top 12 candidates)
+        rerank_map = rerank_candidates_ai(query, candidates[:12], gemini_key, context_map=context_map)
 
         verified_results = []
         secondary_results = []

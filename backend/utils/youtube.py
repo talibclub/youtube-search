@@ -1005,7 +1005,7 @@ def generate_embeddings_cloudflare_bge_m3(
         "Content-Type": "application/json",
     }
     all_vecs: list[list[float]] = []
-    req_timeout = 8 if len(texts) == 1 else 30
+    req_timeout = 10 if len(texts) <= 4 else 30
     for i in range(0, len(texts), batch_size):
         batch = [(t or "").strip() or " " for t in texts[i : i + batch_size]]
         resp = requests.post(url, headers=headers, json={"text": batch}, timeout=req_timeout)
@@ -1016,6 +1016,21 @@ def generate_embeddings_cloudflare_bge_m3(
             raise RuntimeError(f"Cloudflare bge-m3 returned {len(data)}/{len(batch)} embeddings")
         all_vecs.extend(data)
     return all_vecs
+
+
+def generate_query_embeddings_batch(queries: list[str]) -> list[list[float]]:
+    """Embed 1-4 search queries in a single fast batch call (for Multi-Query HyDE)."""
+    clean = [(q or "").strip() for q in queries if (q or "").strip()]
+    if not clean:
+        return []
+    cf_acc = (os.environ.get("CLOUDFLARE_ACCOUNT_ID") or "").strip()
+    cf_tok = (os.environ.get("CLOUDFLARE_API_TOKEN") or "").strip()
+    if cf_acc and cf_tok:
+        return generate_embeddings_cloudflare_bge_m3(clean, account_id=cf_acc, api_token=cf_tok, batch_size=len(clean))
+    gemini_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+    if gemini_key:
+        return generate_embeddings_gemini(clean, gemini_key, task_type="RETRIEVAL_QUERY")
+    return []
 
 
 def generate_query_embedding(query_text: str) -> list[float] | None:
