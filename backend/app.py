@@ -372,37 +372,57 @@ def search():
                         })
 
         candidates = list(cand_map.values())
-        # Sort preliminarily by speaker match + number of hits before AI reranking
+        # Sort preliminarily by speaker match + best match score + hit count so top Pinecone & FTS hits reach reranker
         candidates.sort(
-            key=lambda c: (1 if c["speaker_matched"] else 0, len(c["matches"])),
+            key=lambda c: (
+                1 if c["speaker_matched"] else 0,
+                max((m.get("score", 0.0) for m in c["matches"]), default=0.0),
+                len(c["matches"]),
+            ),
             reverse=True,
         )
 
-        # 3. AI Reranking & Verification (cap to top 12 candidates for faster response)
-        rerank_map = rerank_candidates_ai(query, candidates[:12], gemini_key)
+        # 3. AI Reranking & Verification (top 15 candidates)
+        rerank_map = rerank_candidates_ai(query, candidates[:15], gemini_key)
 
-        final_results = []
+        verified_results = []
+        secondary_results = []
         for c in candidates:
             vid = c["video_id"]
             rr = rerank_map.get(vid)
-            if rerank_map and not rr:
-                # AI explicitly filtered out irrelevant noise
-                continue
-            score = rr["relevance"] if rr else (88.0 if c["speaker_matched"] else 75.0)
             c["matches"].sort(key=lambda m: m["start"])
-            final_results.append({
-                "video_id": vid,
-                "title": c["title"],
-                "thumbnail": c["thumbnail"],
-                "title_matched": c["speaker_matched"],
-                "ai_reason": rr["reason"] if rr else None,
-                "match_count": len(c["matches"]),
-                "max_score": round(score, 1),
-                "best_score": round(score, 1),
-                "matches": c["matches"][:8],
-            })
+            best_raw = max((m.get("score", 70.0) for m in c["matches"]), default=70.0)
+            if rr:
+                score = float(rr["relevance"])
+                verified_results.append({
+                    "video_id": vid,
+                    "title": c["title"],
+                    "thumbnail": c["thumbnail"],
+                    "title_matched": c["speaker_matched"],
+                    "ai_reason": rr["reason"],
+                    "match_count": len(c["matches"]),
+                    "max_score": round(score, 1),
+                    "best_score": round(score, 1),
+                    "matches": c["matches"][:8],
+                })
+            else:
+                # Keep unverified high-confidence FTS/Pinecone hits below AI-verified ones instead of discarding all
+                score = min(78.0, best_raw * 0.85)
+                secondary_results.append({
+                    "video_id": vid,
+                    "title": c["title"],
+                    "thumbnail": c["thumbnail"],
+                    "title_matched": c["speaker_matched"],
+                    "ai_reason": None,
+                    "match_count": len(c["matches"]),
+                    "max_score": round(score, 1),
+                    "best_score": round(score, 1),
+                    "matches": c["matches"][:5],
+                })
 
-        final_results.sort(key=lambda x: x["max_score"], reverse=True)
+        verified_results.sort(key=lambda x: x["max_score"], reverse=True)
+        secondary_results.sort(key=lambda x: x["max_score"], reverse=True)
+        final_results = verified_results + secondary_results[:max(0, 15 - len(verified_results))]
         logger.info(f"AI Search complete: '{query}' — {len(final_results)} verified videos returned.")
         return jsonify({
             "query": query,
