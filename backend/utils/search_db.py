@@ -259,11 +259,120 @@ def search_sqlite_fts(query: Any, limit: int = 50, video_ids: List[str] = None, 
     finally:
         client.close()
 
+def _search_vector_pinecone(query_embedding: List[float], limit: int = 50, video_ids: List[str] = None) -> List[Dict[str, Any]]:
+    """
+    Search using Pinecone Serverless REST API (cosine 1024-dim BAAI/bge-m3)
+    and hydrate snippet text from Turso `transcripts` in one fast batch.
+    """
+    import requests as _req
+    import libsql_client
+
+    pc_host = os.environ.get("PINECONE_HOST", "").strip().rstrip("/")
+    pc_key = os.environ.get("PINECONE_API_KEY", "").strip()
+    if not pc_host or not pc_key or not query_embedding:
+        return []
+
+    top_k = min(max(limit * 2, 20), 60)
+    body: Dict[str, Any] = {
+        "vector": query_embedding,
+        "topK": top_k,
+        "includeMetadata": True,
+    }
+    if video_ids and len(video_ids) <= 500:
+        body["filter"] = {"v": {"$in": video_ids}}
+
+    try:
+        resp = _req.post(
+            f"{pc_host}/query",
+            headers={
+                "Api-Key": pc_key,
+                "Content-Type": "application/json",
+                "X-Pinecone-API-Version": "2025-01",
+            },
+            json=body,
+            timeout=15,
+        )
+        resp.raise_for_status()
+        matches = resp.json().get("matches") or []
+    except Exception as e:
+        logger.error(f"Pinecone vector search error: {e}")
+        return []
+
+    hits = []
+    for m in matches:
+        meta = m.get("metadata") or {}
+        vid = meta.get("v")
+        st = meta.get("s")
+        if not vid or st is None:
+            continue
+        cos_sim = float(m.get("score") or 0.0)
+        score = max(0.0, min(100.0, ((cos_sim + 1.0) / 2.0) * 100.0))
+        hits.append((vid, float(st), score))
+
+    if not hits:
+        return []
+
+    # Hydrate timestamp, text, speaker from Turso in 1 fast batch (~40 indexed lookups)
+    try:
+        client = get_db_client()
+    except Exception as e:
+        logger.error(f"Cannot connect to Turso DB for Pinecone hydration: {e}")
+        return []
+
+    try:
+        stmts = [
+            libsql_client.Statement(
+                "SELECT timestamp, text, speaker FROM transcripts WHERE video_id = ? AND start_time >= ? ORDER BY start_time ASC LIMIT 1",
+                [vid, max(0.0, st - 0.5)],
+            )
+            for (vid, st, _) in hits
+        ]
+        batch_rs = client.batch(stmts)
+    except Exception as e:
+        logger.error(f"Turso hydration error for Pinecone hits: {e}")
+        return []
+    finally:
+        client.close()
+
+    grouped_results: Dict[str, Dict[str, Any]] = {}
+    for (vid, st, score), rs in zip(hits, batch_rs):
+        if not rs.rows:
+            continue
+        row = rs.rows[0]
+        timestamp = row[0]
+        text = row[1]
+        speaker = row[2] if len(row) > 2 else None
+
+        if vid not in grouped_results:
+            grouped_results[vid] = {
+                "video_id": vid,
+                "max_score": 0,
+                "matches": [],
+            }
+        grouped_results[vid]["matches"].append({
+            "timestamp": timestamp,
+            "start": st,
+            "text": text,
+            "score": round(score, 1),
+            "match_type": "semantic",
+            "speaker": speaker,
+        })
+        if score > grouped_results[vid]["max_score"]:
+            grouped_results[vid]["max_score"] = score
+
+    results = list(grouped_results.values())
+    results.sort(key=lambda x: x["max_score"], reverse=True)
+    return results[:limit]
+
+
 def search_vector(query_embedding: List[float], limit: int = 50, video_ids: List[str] = None) -> List[Dict[str, Any]]:
     """
-    Search using Turso Vector Similarity.
-    Queries the transcript_embeddings table using vector_top_k and returns results.
+    Search using Pinecone Serverless (preferred when PINECONE_HOST + PINECONE_API_KEY are set)
+    or fallback to Turso Vector Similarity.
     """
+    if os.environ.get("PINECONE_HOST") and os.environ.get("PINECONE_API_KEY"):
+        return _search_vector_pinecone(query_embedding, limit=limit, video_ids=video_ids)
+
     db_url = os.environ.get("TURSO_DATABASE_URL")
     if not db_url or not query_embedding:
         return []
@@ -425,11 +534,18 @@ def get_db_stats(force_refresh: bool = False) -> Dict[str, Any]:
         embedded_count = 0
         embedded_ids = []
         try:
-            rs_emb = client.execute("SELECT DISTINCT video_id FROM transcript_embeddings")
+            rs_emb = client.execute("SELECT video_id FROM embedded_videos")
             embedded_ids = [r[0] for r in rs_emb.rows]
             embedded_count = len(embedded_ids)
         except Exception:
             pass
+        if not embedded_ids:
+            try:
+                rs_emb = client.execute("SELECT DISTINCT video_id FROM transcript_embeddings")
+                embedded_ids = [r[0] for r in rs_emb.rows]
+                embedded_count = len(embedded_ids)
+            except Exception:
+                pass
 
         repaired_count = 0
         repaired_ids = []

@@ -240,7 +240,7 @@ class GeminiYTUrlPool:
             except Exception as e:
                 msg = str(e)
                 ml = msg.lower()
-                if any(p in ml for p in PERMANENT_GEMINI_YT_ERR):
+                if any(p in ml for p in PERMANENT_GEMINI_YT_ERR) or "the caller does not have permission" in ml:
                     return [], "yt_unavailable"
                 if "400" in msg or "invalid_argument" in ml:
                     bad_req_hits += 1
@@ -248,7 +248,7 @@ class GeminiYTUrlPool:
                     if bad_req_hits >= 2:
                         return [], "bad_request_400"
                     continue
-                if "404" in msg or "NOT_FOUND" in msg or "API_KEY_INVALID" in msg:
+                if "404" in msg or "NOT_FOUND" in msg or "API_KEY_INVALID" in msg or "403" in msg or "PERMISSION_DENIED" in msg:
                     with self._lock:
                         self.dead_slots.add((ki, model_name))
                 elif "429" in msg or "RESOURCE_EXHAUSTED" in msg or "503" in msg or "UNAVAILABLE" in msg:
