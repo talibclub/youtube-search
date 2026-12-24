@@ -290,26 +290,96 @@ body {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 0.45rem;
-  font-size: 0.82rem;
+  gap: 0.4rem;
+  font-size: 0.8rem;
   color: var(--text-muted);
+}
+
+.chips-row-compact {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 2px;
+}
+
+.chips-row-compact::-webkit-scrollbar {
+  display: none;
 }
 
 .chips-label {
   font-weight: 500;
-  color: var(--text-secondary);
-  margin-right: 0.15rem;
+  color: var(--text-muted);
+  margin-right: 0.1rem;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .chip {
   background: var(--surface);
   color: var(--text-secondary);
   border: 1px solid var(--border);
-  padding: 0.25rem 0.75rem;
+  padding: 0.2rem 0.65rem;
   border-radius: var(--radius-full);
-  font-size: 0.82rem;
+  font-size: 0.78rem;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: all 0.15s ease;
+}
+
+.chip-history {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.18rem 0.45rem 0.18rem 0.65rem;
+}
+
+.chip-text {
+  background: none;
+  border: none;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  max-width: 165px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.chip-del {
+  background: none;
+  border: none;
+  padding: 0 0.15rem;
+  color: var(--text-muted);
+  font-size: 0.9rem;
+  line-height: 1;
+  cursor: pointer;
+  border-radius: 50%;
+}
+
+.chip-del:hover {
+  color: #dc2626;
+  background: rgba(220, 38, 38, 0.08);
+}
+
+.chip-clear-btn {
+  background: none;
+  border: none;
+  padding: 0.15rem 0.4rem;
+  color: var(--text-muted);
+  font-size: 0.76rem;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.chip-clear-btn:hover {
+  color: #dc2626;
 }
 
 .chip:hover {

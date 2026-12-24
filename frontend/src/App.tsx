@@ -834,41 +834,62 @@ export function App() {
               </div>
             </div>
 
-            {/* Quick topic suggestions */}
-            <div className="chips-row">
-              <span className="chips-label">คำค้นยอดนิยม:</span>
-              {QUICK_TOPICS.map((term) => (
-                <button
-                  key={term}
-                  type="button"
-                  className="chip"
-                  onClick={() => {
-                    setSearchQuery(term);
-                    handleSearch(undefined, term);
-                  }}
-                >
-                  {term}
-                </button>
-              ))}
-            </div>
-
-            {/* Recent History */}
-            {searchHistory.length > 0 && (
-              <div className="chips-row">
-                <span className="chips-label">ค้นหาล่าสุด:</span>
-                {searchHistory.map((h) => (
+            {/* Quick topic suggestions (shown before searching to keep results clean) */}
+            {!hasSearched && (
+              <div className="chips-row chips-row-compact">
+                <span className="chips-label">ยอดนิยม:</span>
+                {QUICK_TOPICS.map((term) => (
                   <button
-                    key={h}
+                    key={term}
                     type="button"
                     className="chip"
                     onClick={() => {
-                      setSearchQuery(h);
-                      handleSearch(undefined, h);
+                      setSearchQuery(term);
+                      handleSearch(undefined, term);
                     }}
                   >
-                    {h}
+                    {term}
                   </button>
                 ))}
+              </div>
+            )}
+
+            {/* Recent History (compact single-line truncated chips + delete/clear controls) */}
+            {searchHistory.length > 0 && (
+              <div className="chips-row chips-row-compact">
+                <span className="chips-label">ล่าสุด:</span>
+                {searchHistory.slice(0, 4).map((h) => (
+                  <span key={h} className="chip chip-history" title={h}>
+                    <button
+                      type="button"
+                      className="chip-text"
+                      onClick={() => {
+                        setSearchQuery(h);
+                        handleSearch(undefined, h);
+                      }}
+                    >
+                      {h}
+                    </button>
+                    <button
+                      type="button"
+                      className="chip-del"
+                      aria-label="ลบคำค้นนี้"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSearchHistory(searchHistory.filter((item) => item !== h));
+                      }}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+                <button
+                  type="button"
+                  className="chip-clear-btn"
+                  onClick={() => setSearchHistory([])}
+                >
+                  ล้าง
+                </button>
               </div>
             )}
 
