@@ -225,6 +225,25 @@ def load_all_transcripts():
         return global_transcripts_cache
 
 _video_meta_map_cache: dict = {}
+_search_response_cache: dict = {}
+_SEARCH_CACHE_TTL = 900  # 15 minutes
+_SEARCH_CACHE_MAX = 250
+
+
+def _search_cache_get(cache_key):
+    entry = _search_response_cache.get(cache_key)
+    if entry and time.time() < entry["expires_at"]:
+        return entry["payload"]
+    return None
+
+
+def _search_cache_set(cache_key, payload):
+    if len(_search_response_cache) >= _SEARCH_CACHE_MAX:
+        # Evict oldest 50 entries
+        oldest = sorted(_search_response_cache.items(), key=lambda kv: kv[1]["expires_at"])[:50]
+        for k, _ in oldest:
+            _search_response_cache.pop(k, None)
+    _search_response_cache[cache_key] = {"payload": payload, "expires_at": time.time() + _SEARCH_CACHE_TTL}
 
 def _get_cached_video_meta_map(channel_name: str) -> dict:
     now = time.time()
@@ -269,6 +288,12 @@ def search():
     raw_lower = query.lower().strip()
     norm_query = normalize_text(query)
     vid_filter = video_ids if video_ids else None
+
+    # Fast Search Cache (returns repeat / popular searches in <0.05s with 0 API calls)
+    cache_key = (channel_name, mode, raw_lower, tuple(sorted(vid_filter)) if (vid_filter and len(vid_filter) <= 20) else (len(vid_filter) if vid_filter else 0))
+    cached_resp = _search_cache_get(cache_key)
+    if cached_resp is not None:
+        return jsonify(cached_resp), 200
 
     # Load video metadata map (cached in-memory per channel for 10 min to avoid re-reading 5000 videos per search)
     video_meta_map = _get_cached_video_meta_map(channel_name)
@@ -488,13 +513,16 @@ def search():
         secondary_results.sort(key=lambda x: x["max_score"], reverse=True)
         final_results = verified_results + secondary_results[:max(0, 15 - len(verified_results))]
         logger.info(f"AI Search complete: '{query}' — {len(final_results)} verified videos returned.")
-        return jsonify({
+        ai_payload = {
             "query": query,
             "mode": "ai",
             "ai_hint": ai_hint,
             "expanded_queries": list(dict.fromkeys(resolved_terms + search_phrases))[:10],
             "results": final_results[:25],
-        }), 200
+        }
+        if final_results:
+            _search_cache_set(cache_key, ai_payload)
+        return jsonify(ai_payload), 200
 
     # Cross-script Thai <-> Arabic exact equivalents (without noisy English auto-CC)
     cross_script_terms = get_local_synonyms(query, include_english=False)
@@ -654,12 +682,15 @@ def search():
         r.pop("_rank_score", None)
 
     logger.info(f"Search complete [{mode}]: '{query}' — {len(results)} targeted videos returned.")
-    return jsonify({
+    resp_payload = {
         "query": query,
         "mode": mode,
         "expanded_queries": expanded_queries,
-        "results": results
-    }), 200
+        "results": results,
+    }
+    if results:
+        _search_cache_set(cache_key, resp_payload)
+    return jsonify(resp_payload), 200
 
 
 @app.route("/api/summarize-video", methods=["POST"])

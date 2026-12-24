@@ -1005,16 +1005,28 @@ def generate_embeddings_cloudflare_bge_m3(
         "Content-Type": "application/json",
     }
     all_vecs: list[list[float]] = []
-    req_timeout = 10 if len(texts) <= 4 else 30
+    req_timeout = 7 if len(texts) <= 4 else 30
+    max_attempts = 2 if len(texts) <= 4 else 3
     for i in range(0, len(texts), batch_size):
         batch = [(t or "").strip() or " " for t in texts[i : i + batch_size]]
-        resp = requests.post(url, headers=headers, json={"text": batch}, timeout=req_timeout)
-        resp.raise_for_status()
-        payload = resp.json()
-        data = (payload.get("result") or {}).get("data") or []
-        if len(data) != len(batch):
-            raise RuntimeError(f"Cloudflare bge-m3 returned {len(data)}/{len(batch)} embeddings")
-        all_vecs.extend(data)
+        last_err = None
+        for attempt in range(max_attempts):
+            try:
+                resp = requests.post(url, headers=headers, json={"text": batch}, timeout=req_timeout)
+                resp.raise_for_status()
+                payload = resp.json()
+                data = (payload.get("result") or {}).get("data") or []
+                if len(data) != len(batch):
+                    raise RuntimeError(f"Cloudflare bge-m3 returned {len(data)}/{len(batch)} embeddings")
+                all_vecs.extend(data)
+                last_err = None
+                break
+            except Exception as e:
+                last_err = e
+                if attempt + 1 < max_attempts:
+                    time.sleep(0.4)
+        if last_err is not None:
+            raise last_err
     return all_vecs
 
 

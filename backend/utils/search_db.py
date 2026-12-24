@@ -312,44 +312,49 @@ def _search_vector_pinecone(query_embedding: List[float], limit: int = 50, video
         seen_pairs.add(pair)
         cos_sim = float(m.get("score") or 0.0)
         score = max(0.0, min(100.0, ((cos_sim + 1.0) / 2.0) * 100.0))
-        hits.append((vid, float(st), score))
+        hits.append((vid, float(st), score, meta.get("ts"), meta.get("txt"), meta.get("sp")))
         if len(hits) >= min(limit * 2, 30):
             break
 
     if not hits:
         return []
 
-    # Hydrate timestamp, text, speaker from Turso in ONE single SQL query (UNION ALL)
-    try:
-        client = get_db_client()
-    except Exception as e:
-        logger.error(f"Cannot connect to Turso DB for Pinecone hydration: {e}")
-        return []
-
-    try:
-        parts = []
-        params: List[Any] = []
-        for idx_h, (vid, st, _) in enumerate(hits):
-            parts.append(
-                f"SELECT {idx_h} AS h_idx, timestamp, text, speaker FROM ("
-                "SELECT timestamp, text, speaker FROM transcripts "
-                "WHERE video_id = ? AND start_time >= ? ORDER BY start_time ASC LIMIT 1)"
-            )
-            params.extend([vid, max(0.0, st - 0.5)])
-        rs = client.execute(" UNION ALL ".join(parts), params)
-        hydrated = {int(row[0]): (row[1], row[2], row[3] if len(row) > 3 else None) for row in rs.rows}
-    except Exception as e:
-        logger.error(f"Turso hydration error for Pinecone hits: {e}")
-        return []
-    finally:
-        client.close()
+    # Fast-path: if Pinecone metadata already contains snippet text & timestamp, skip Turso hydration completely!
+    need_hydrate = [(idx_h, vid, st) for idx_h, (vid, st, _, ts, txt, _) in enumerate(hits) if not txt]
+    hydrated = {}
+    if need_hydrate:
+        try:
+            client = get_db_client()
+        except Exception as e:
+            logger.error(f"Cannot connect to Turso DB for Pinecone hydration: {e}")
+            client = None
+        if client is not None:
+            try:
+                parts = []
+                params: List[Any] = []
+                for idx_h, vid, st in need_hydrate:
+                    parts.append(
+                        f"SELECT {idx_h} AS h_idx, timestamp, text, speaker FROM ("
+                        "SELECT timestamp, text, speaker FROM transcripts "
+                        "WHERE video_id = ? AND start_time >= ? ORDER BY start_time ASC LIMIT 1)"
+                    )
+                    params.extend([vid, max(0.0, st - 0.5)])
+                rs = client.execute(" UNION ALL ".join(parts), params)
+                hydrated = {int(row[0]): (row[1], row[2], row[3] if len(row) > 3 else None) for row in rs.rows}
+            except Exception as e:
+                logger.error(f"Turso hydration error for Pinecone hits: {e}")
+            finally:
+                client.close()
 
     grouped_results: Dict[str, Dict[str, Any]] = {}
-    for idx_h, (vid, st, score) in enumerate(hits):
-        info = hydrated.get(idx_h)
-        if not info:
-            continue
-        timestamp, text, speaker = info
+    for idx_h, (vid, st, score, ts_meta, txt_meta, sp_meta) in enumerate(hits):
+        if txt_meta:
+            timestamp, text, speaker = (ts_meta or f"{int(st // 60)}:{int(st % 60):02d}"), txt_meta, sp_meta
+        else:
+            info = hydrated.get(idx_h)
+            if not info:
+                continue
+            timestamp, text, speaker = info
 
         if vid not in grouped_results:
             grouped_results[vid] = {
