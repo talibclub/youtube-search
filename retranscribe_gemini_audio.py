@@ -313,6 +313,12 @@ def _trigger_stop(reason: str):
         print(f"\n[AUTO-STOP] {reason}\n", flush=True)
 
 
+_DL_GAP_MIN = 3.0
+_DL_GAP_MAX = 5.0
+_CHUNK_WORKERS = 4
+_DL_SEM = threading.Semaphore(3)
+
+
 def download_audio(vid: str, work_dir: str) -> str:
     global _LAST_DL_TS, _CONSECUTIVE_BOT_BLOCKS, _BOT_COOLDOWNS_USED
     if _STOP_EVENT.is_set():
@@ -326,7 +332,7 @@ def download_audio(vid: str, work_dir: str) -> str:
             pass
 
     base_opts = {
-        "format": "251/bestaudio[ext=webm]/bestaudio/best",
+        "format": "249/250/139/worstaudio[abr>=32]/bestaudio[ext=webm]/bestaudio/best",
         "outtmpl": out_tpl,
         "quiet": True,
         "no_warnings": True,
@@ -339,20 +345,22 @@ def download_audio(vid: str, work_dir: str) -> str:
     if FFMPEG_BIN and os.path.exists(FFMPEG_BIN):
         base_opts["ffmpeg_location"] = os.path.dirname(FFMPEG_BIN)
 
-    # Serialize downloads with a gentle 12-18s gap so YouTube does NOT rate-limit this IP
-    with _DL_LOCK:
-        if _STOP_EVENT.is_set():
-            raise RuntimeError(f"AUTO-STOPPED: {_STOP_REASON}")
-        if _CONSECUTIVE_BOT_BLOCKS >= 5:
-            _trigger_stop("YouTube bot-check (Sign in to confirm you're not a bot) hit 5 times in a row. Stopping immediately to protect IP/cookies.")
-            raise RuntimeError(f"AUTO-STOPPED: {_STOP_REASON}")
-        if _CONSECUTIVE_BOT_BLOCKS == 3 and _BOT_COOLDOWNS_USED == 0:
-            _BOT_COOLDOWNS_USED += 1
-            print(f"  [Throttle] 3 consecutive YouTube bot checks -> cooling down 180s once...", flush=True)
-            time.sleep(180)
-        gap = random.uniform(12.0, 18.0) - (time.time() - _LAST_DL_TS)
-        if gap > 0:
-            time.sleep(gap)
+    # Allow up to 3 concurrent downloads while spacing download starts gently with _DL_LOCK
+    with _DL_SEM:
+        with _DL_LOCK:
+            if _STOP_EVENT.is_set():
+                raise RuntimeError(f"AUTO-STOPPED: {_STOP_REASON}")
+            if _CONSECUTIVE_BOT_BLOCKS >= 5:
+                _trigger_stop("YouTube bot-check (Sign in to confirm you're not a bot) hit 5 times in a row. Stopping immediately to protect IP/cookies.")
+                raise RuntimeError(f"AUTO-STOPPED: {_STOP_REASON}")
+            if _CONSECUTIVE_BOT_BLOCKS == 3 and _BOT_COOLDOWNS_USED == 0:
+                _BOT_COOLDOWNS_USED += 1
+                print(f"  [Throttle] 3 consecutive YouTube bot checks -> cooling down 180s once...", flush=True)
+                time.sleep(180)
+            gap = random.uniform(_DL_GAP_MIN, _DL_GAP_MAX) - (time.time() - _LAST_DL_TS)
+            if gap > 0:
+                time.sleep(gap)
+            _LAST_DL_TS = time.time()
 
         tried_cookies = False
         # Try fresh cookies.txt FIRST (verified working!); avoid doubling hits with no-cookies on bot checks
@@ -365,7 +373,6 @@ def download_audio(vid: str, work_dir: str) -> str:
             try:
                 with yt_dlp.YoutubeDL(opts) as ydl:
                     ydl.download([f"https://www.youtube.com/watch?v={vid}"])
-                _LAST_DL_TS = time.time()
                 for fn in glob.glob(os.path.join(work_dir, f"{vid}.*")):
                     if not fn.endswith(".part"):
                         _CONSECUTIVE_BOT_BLOCKS = 0
@@ -375,17 +382,14 @@ def download_audio(vid: str, work_dir: str) -> str:
                 err_s = str(e)
                 err_l = err_s.lower()
                 if any(k in err_l for k in PERMANENT_YT_ERR_KEYWORDS):
-                    _LAST_DL_TS = time.time()
                     _record_skipped_id(vid, "private_or_unavailable")
                     raise RuntimeError(f"SKIPPED (permanent): {err_s[:100]}")
                 if "confirm you" in err_l or "bot" in err_l:
                     _CONSECUTIVE_BOT_BLOCKS += 1
-                    _LAST_DL_TS = time.time()
                     if _CONSECUTIVE_BOT_BLOCKS >= 5:
                         _trigger_stop("YouTube bot-check (Sign in to confirm you're not a bot) hit 5 times in a row. Stopping immediately to protect IP/cookies.")
                     raise RuntimeError(f"yt-dlp bot-check #{_CONSECUTIVE_BOT_BLOCKS} (cookies={tried_cookies}): {err_s[:120]}")
                 if idx_c == len(order) - 1:
-                    _LAST_DL_TS = time.time()
                     raise RuntimeError(f"yt-dlp failed (cookies={tried_cookies}): {err_s[:120]}")
     raise FileNotFoundError("Audio file not found after yt-dlp")
 
@@ -485,8 +489,8 @@ def process_one_video(vid: str, title: str, db: TursoHTTP, pool: GeminiAudioPool
         rows = []
         used_models = set()
         failed_chunks = 0
-        # Transcribe up to 2 chunks of the same video in parallel (prevents RPM collisions on long 3h+ videos!)
-        with ThreadPoolExecutor(max_workers=min(2, len(chunks))) as cpool:
+        # Transcribe up to _CHUNK_WORKERS chunks of the same video in parallel across all Gemini keys
+        with ThreadPoolExecutor(max_workers=min(_CHUNK_WORKERS, len(chunks))) as cpool:
             cfuts = [cpool.submit(_do_chunk, i, p) for i, p in enumerate(chunks)]
             for cf in cfuts:
                 c_rows, used, ok_c = cf.result()
@@ -557,10 +561,17 @@ def main():
     parser = argparse.ArgumentParser(description="Native Gemini Audio Re-Transcription -> Turso Cloud DB")
     parser.add_argument("--channel", type=str, default="all", help="Channel handle (e.g. @MuslimsFriendFoundation) or 'all' (default: all)")
     parser.add_argument("--workers", type=int, default=4, help="Parallel video workers (default: 4)")
+    parser.add_argument("--chunk-workers", type=int, default=4, help="Parallel audio chunks per video (default: 4)")
+    parser.add_argument("--dl-gap", type=float, default=4.0, help="Min seconds between YouTube downloads (default: 4.0)")
     parser.add_argument("--limit", type=int, default=0, help="Max videos this run (0 = unlimited)")
     parser.add_argument("--reverse", action="store_true", help="Process oldest videos first")
     parser.add_argument("--video-id", type=str, default="", help="Transcribe a single video_id")
     args = parser.parse_args()
+
+    global _DL_GAP_MIN, _DL_GAP_MAX, _CHUNK_WORKERS
+    _DL_GAP_MIN = max(1.0, args.dl_gap)
+    _DL_GAP_MAX = max(_DL_GAP_MIN + 2.0, _DL_GAP_MIN * 1.5)
+    _CHUNK_WORKERS = max(1, args.chunk_workers)
 
     os.makedirs(TEMP_ROOT, exist_ok=True)
     db = TursoHTTP()
