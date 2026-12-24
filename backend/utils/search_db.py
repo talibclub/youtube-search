@@ -114,31 +114,45 @@ def search_sqlite_fts(query: Any, limit: int = 50, video_ids: List[str] = None, 
     else:
         queries = list(query)
 
+    import re as _re
     from backend.utils.search import normalize_text
-    
+
+    def _fts_norm(s: str) -> str:
+        # Match Turso `norm_text` column (strips Thai upper/lower vowels & tone marks so ดุบยาน == ดูบยาน == ดุ๊บยาน!)
+        s2 = normalize_text(s)
+        s2 = _re.sub(r"[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]", "", s2)
+        return _re.sub(r"\s+", " ", s2).strip().lower()
+
     clauses = []
-    
+
     for q in queries:
         clean_q = q.replace('"', '').replace("'", "").strip()
         raw_terms = [term for term in clean_q.split() if term]
         if not raw_terms:
             continue
-            
-        # Normalize each term so that FTS5 MATCH works against norm_text column
-        normalized_terms = [normalize_text(term) for term in raw_terms]
+
+        # Normalize each term to match `norm_text` indexed by trigram FTS5
+        normalized_terms = [_fts_norm(term) for term in raw_terms]
         normalized_terms = [term for term in normalized_terms if term]
         if not normalized_terms:
             normalized_terms = raw_terms
-            
-        # Exact mode: require contiguous phrase without loose prefix wildcards when multi-word
+
+        # Note: With FTS5 trigram tokenizer, quoted strings match substrings natively (no `*` wildcard needed)
+        # and tokens < 3 chars cannot be indexed by trigram, so drop <3-char noise tokens when longer tokens exist
+        tri_terms = [t for t in normalized_terms if len(t) >= 3]
+        if not tri_terms:
+            tri_terms = normalized_terms
+
         if exact_only:
-            if len(normalized_terms) > 1:
-                clauses.append('"' + " ".join(normalized_terms) + '"')
+            full_phrase = _fts_norm(clean_q)
+            if len(tri_terms) > 1:
+                # Match either contiguous phrase OR all terms in the same segment
+                clauses.append(f'("{full_phrase}" OR (' + " AND ".join(f'"{t}"' for t in tri_terms) + "))")
             else:
-                clauses.append(f'"{normalized_terms[0]}"')
+                clauses.append(f'"{tri_terms[0]}"')
         else:
-            clause = " AND ".join(f'"{term}"*' for term in normalized_terms)
-            if len(normalized_terms) > 1:
+            clause = " AND ".join(f'"{term}"' for term in tri_terms)
+            if len(tri_terms) > 1:
                 clauses.append(f"({clause})")
             else:
                 clauses.append(clause)

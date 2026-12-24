@@ -577,6 +577,11 @@ def search():
     # Step 4: Deterministic precision scoring (exact > normalized > synonym > semantic, plus title & frequency boost)
     merged = {}
 
+    import re as _re_sc
+    def _strip_thai_marks(s: str) -> str:
+        return _re_sc.sub(r"[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]", "", normalize_text(s)).strip()
+    loose_query_tokens = [t for t in _strip_thai_marks(query).split() if len(t) >= 2]
+
     def classify_and_add(source_results, source_kind):
         for item in source_results:
             vid = item["video_id"]
@@ -598,6 +603,7 @@ def search():
                 seg_text = match.get("text", "")
                 seg_lower = seg_text.lower()
                 seg_norm = normalize_text(seg_text)
+                seg_stripped = _strip_thai_marks(seg_text)
 
                 if raw_lower in seg_lower:
                     m_type = "exact"
@@ -610,6 +616,10 @@ def search():
                 elif any(en in seg_norm for en in exact_norms):
                     m_type = "partial"
                     m_score = 90.0
+                    merged[vid]["norm_hits"] += 1
+                elif loose_query_tokens and all(tok in seg_stripped for tok in loose_query_tokens):
+                    m_type = "partial"
+                    m_score = 88.0
                     merged[vid]["norm_hits"] += 1
                 elif mode == "exact":
                     # In strict exact mode, drop segments that don't actually contain the query or its Thai/Arabic equivalent
