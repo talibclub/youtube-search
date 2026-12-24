@@ -137,25 +137,27 @@ def search_sqlite_fts(query: Any, limit: int = 50, video_ids: List[str] = None, 
         if not normalized_terms:
             normalized_terms = raw_terms
 
-        # Note: With FTS5 trigram tokenizer, quoted strings match substrings natively (no `*` wildcard needed)
-        # and tokens < 3 chars cannot be indexed by trigram, so drop <3-char noise tokens when longer tokens exist
+        full_phrase = _fts_norm(clean_q)
         tri_terms = [t for t in normalized_terms if len(t) >= 3]
-        if not tri_terms:
-            tri_terms = normalized_terms
 
         if exact_only:
-            full_phrase = _fts_norm(clean_q)
-            if len(tri_terms) > 1:
-                # Match either contiguous phrase OR all terms in the same segment
-                clauses.append(f'("{full_phrase}" OR (' + " AND ".join(f'"{t}"' for t in tri_terms) + "))")
-            else:
+            if len(normalized_terms) > 1 and len(full_phrase) >= 3:
+                # Contiguous phrase works in trigram even when a token is <3 chars (e.g. "22 เล่ม" -> "22 เลม")
+                if len(tri_terms) == len(normalized_terms):
+                    clauses.append(f'("{full_phrase}" OR (' + " AND ".join(f'"{t}"' for t in tri_terms) + "))")
+                else:
+                    clauses.append(f'"{full_phrase}"')
+            elif tri_terms:
                 clauses.append(f'"{tri_terms[0]}"')
+            elif full_phrase:
+                clauses.append(f'"{full_phrase}"')
         else:
-            clause = " AND ".join(f'"{term}"' for term in tri_terms)
-            if len(tri_terms) > 1:
-                clauses.append(f"({clause})")
-            else:
-                clauses.append(clause)
+            if len(tri_terms) == len(normalized_terms) and len(tri_terms) > 1:
+                clauses.append("(" + " AND ".join(f'"{term}"' for term in tri_terms) + ")")
+            elif len(full_phrase) >= 3:
+                clauses.append(f'"{full_phrase}"')
+            elif tri_terms:
+                clauses.append(f'"{tri_terms[0]}"')
             
     if not clauses:
         client.close()
