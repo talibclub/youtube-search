@@ -23,7 +23,10 @@ interface SearchResult {
   video_id: string;
   title?: string;
   thumbnail?: string;
+  channel_handle?: string;
+  channel_name?: string;
   title_matched?: boolean;
+  result_type?: "title" | "transcript" | "both";
   ai_reason?: string | null;
   match_count?: number;
   matches: Match[];
@@ -87,6 +90,12 @@ const API_BASE =
 
 const QUICK_TOPICS = ["ซุนนะฮ์", "ดุอาอ์", "การอาบน้ำละหมาด", "ความศรัทธา", "วันกิยามะฮ์"];
 
+const CHANNEL_OPTIONS = [
+  { handle: "all", label: "ทุกช่อง" },
+  { handle: "@AssabiqoonPublisher", label: "สำนักพิมพ์อัซซาบิกูน" },
+  { handle: "@MuslimsFriendFoundation", label: "มูลนิธิเพื่อนมุสลิม" },
+];
+
 const getErrorMessage = (error: any, fallback: string): string => {
   if (!error) return fallback;
   if (typeof error === "object") {
@@ -96,7 +105,7 @@ const getErrorMessage = (error: any, fallback: string): string => {
 };
 
 export function App() {
-  const [channelName, setChannelName] = useState<string>("@AssabiqoonPublisher");
+  const [channelName, setChannelName] = useState<string>("all");
   const [videos, setVideos] = useLocalStorage<Video[]>("cached_videos", []);
   const [selectedVideoIds, setSelectedVideoIds] = useState<string[]>(() => {
     try {
@@ -317,11 +326,13 @@ export function App() {
   const handleSearch = async (
     e?: React.FormEvent,
     customQuery?: string,
-    customMode?: "exact" | "smart" | "ai"
+    customMode?: "exact" | "smart" | "ai",
+    customChannel?: string
   ) => {
     if (e) e.preventDefault();
     const queryToUse = (customQuery !== undefined ? customQuery : searchQuery).trim();
     let modeToUse = customMode ?? searchMode;
+    const channelToUse = (customChannel !== undefined ? customChannel : channelName).trim() || "all";
 
     if (!queryToUse) {
       addToast("กรุณากรอกคำที่ต้องการค้นหา", "error");
@@ -344,7 +355,10 @@ export function App() {
     setTotalSearchVideos(0);
 
     const isSearchAll =
-      videos.length === 0 || selectedVideoIds.length === 0 || selectedVideoIds.length === videos.length;
+      customChannel !== undefined ||
+      videos.length === 0 ||
+      selectedVideoIds.length === 0 ||
+      selectedVideoIds.length === videos.length;
 
     try {
       const response = await fetch(`${API_BASE}/api/search`, {
@@ -354,7 +368,7 @@ export function App() {
           video_ids: isSearchAll ? [] : selectedVideoIds,
           query: queryToUse,
           mode: modeToUse,
-          channel_name: channelName.trim(),
+          channel_name: channelToUse,
           page: 1,
           page_size: 25,
         }),
@@ -883,6 +897,29 @@ export function App() {
               </button>
             </form>
 
+            {/* Channel Selector */}
+            <div className="mode-row">
+              <span className="chips-label">ช่อง YouTube:</span>
+              <div className="mode-toggle" role="group" aria-label="เลือกช่อง YouTube">
+                {CHANNEL_OPTIONS.map((ch) => (
+                  <button
+                    key={ch.handle}
+                    type="button"
+                    className={`mode-btn ${channelName === ch.handle ? "active" : ""}`}
+                    onClick={() => {
+                      setChannelName(ch.handle);
+                      fetchVideos(ch.handle);
+                      if (searchQuery.trim()) {
+                        handleSearch(undefined, searchQuery, searchMode, ch.handle);
+                      }
+                    }}
+                  >
+                    {ch.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             {/* Search Mode Toggle */}
             <div className="mode-row">
               <span className="chips-label">โหมดค้นหา:</span>
@@ -1187,6 +1224,11 @@ export function App() {
                         <div className="result-card-info">
                           <h3 className="result-card-title">
                             {title}
+                            {result.channel_name && (
+                              <span className="title-match-pill" style={{ opacity: 0.85, marginLeft: "0.4rem" }}>
+                                {result.channel_name}
+                              </span>
+                            )}
                             {result.title_matched && (
                               <span className="title-match-pill">
                                 {searchMode === "ai" ? "ตรงชื่อคลิป / วิทยากร" : "ตรงชื่อคลิป"}

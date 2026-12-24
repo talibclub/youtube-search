@@ -131,21 +131,44 @@ def get_transcription_status():
             "last_updated": 0
         }), 200
 
+@app.route("/api/channels", methods=["GET"])
+def get_channels():
+    return jsonify({"channels": Config.SUPPORTED_CHANNELS}), 200
+
+
 @app.route("/api/channel-videos", methods=["POST"])
 def get_channel_videos():
     data = request.get_json() or {}
-    channel_name = sanitize_input(data.get("channel_name", ""))
-    
-    if not channel_name:
-        raise ValueError("channel_name parameter is required")
-        
+    channel_name = sanitize_input(data.get("channel_name", "")) or "all"
+
     try:
         try:
             limit = min(max(int(data.get("limit", 5000)), 1), 10000)
         except (TypeError, ValueError):
             limit = 5000
+
+        if channel_name.lower() == "all":
+            combined = []
+            seen_ids = set()
+            for ch in Config.SUPPORTED_CHANNELS:
+                handle = ch["handle"]
+                ch_label = ch["name"]
+                try:
+                    vids = youtube_client.fetch_channel_videos(handle, limit=limit)
+                    if isinstance(vids, list):
+                        for v in vids:
+                            vid = v.get("id")
+                            if vid and vid not in seen_ids:
+                                seen_ids.add(vid)
+                                combined.append({**v, "channel_handle": handle, "channel_name": ch_label})
+                except Exception as ce:
+                    logger.warning(f"Failed to fetch channel {handle}: {ce}")
+            return jsonify({"videos": combined, "channels": Config.SUPPORTED_CHANNELS}), 200
+
+        ch_label = next((c["name"] for c in Config.SUPPORTED_CHANNELS if c["handle"].lower() == channel_name.lower()), channel_name)
         videos = youtube_client.fetch_channel_videos(channel_name, limit=limit)
-        return jsonify({"videos": videos}), 200
+        tagged = [{**v, "channel_handle": channel_name, "channel_name": ch_label} for v in (videos or [])]
+        return jsonify({"videos": tagged, "channels": Config.SUPPORTED_CHANNELS}), 200
     except Exception as e:
         logger.error(f"Error fetching channel videos for {channel_name}: {str(e)}")
         raise e
@@ -246,20 +269,31 @@ def _search_cache_set(cache_key, payload):
     _search_response_cache[cache_key] = {"payload": payload, "expires_at": time.time() + _SEARCH_CACHE_TTL}
 
 def _get_cached_video_meta_map(channel_name: str) -> dict:
+    key = (channel_name or "all").strip()
     now = time.time()
-    cached = _video_meta_map_cache.get(channel_name)
+    cached = _video_meta_map_cache.get(key)
     if cached and now < cached["expires_at"]:
         return cached["map"]
     meta_map = {}
-    try:
-        ch_videos = youtube_client.fetch_channel_videos(channel_name, limit=5000)
-        if isinstance(ch_videos, list):
-            for v in ch_videos:
-                meta_map[v.get("id")] = v
-    except Exception:
-        pass
+    channels_to_load = (
+        Config.SUPPORTED_CHANNELS
+        if key.lower() == "all"
+        else [{"handle": key, "name": next((c["name"] for c in Config.SUPPORTED_CHANNELS if c["handle"].lower() == key.lower()), key)}]
+    )
+    for ch in channels_to_load:
+        handle = ch["handle"]
+        ch_label = ch["name"]
+        try:
+            ch_videos = youtube_client.fetch_channel_videos(handle, limit=5000)
+            if isinstance(ch_videos, list):
+                for v in ch_videos:
+                    vid = v.get("id")
+                    if vid:
+                        meta_map[vid] = {**v, "channel_handle": handle, "channel_name": ch_label}
+        except Exception:
+            pass
     if meta_map:
-        _video_meta_map_cache[channel_name] = {"map": meta_map, "expires_at": now + 600}
+        _video_meta_map_cache[key] = {"map": meta_map, "expires_at": now + 600}
     return meta_map
 
 
@@ -282,7 +316,7 @@ def search():
     video_ids = data.get("video_ids", [])
     query = sanitize_input(data.get("query", ""))
     mode = sanitize_input(data.get("mode", "exact")).lower()  # "exact", "smart", or "ai"
-    channel_name = sanitize_input(data.get("channel_name", "")) or "@AssabiqoonPublisher"
+    channel_name = sanitize_input(data.get("channel_name", "")) or "all"
     try:
         page = max(1, int(data.get("page", 1)))
     except Exception:
@@ -318,8 +352,14 @@ def search():
     if cached_resp is not None:
         return jsonify(_paginate_payload(cached_resp)), 200
 
-    # Load video metadata map (cached in-memory per channel for 10 min to avoid re-reading 5000 videos per search)
+    # Load video metadata map (cached in-memory per channel for 10 min)
     video_meta_map = _get_cached_video_meta_map(channel_name)
+
+    # When a specific single channel is requested (not "all"), restrict results to that channel's videos.
+    # For small channels (<= 500 videos), pass directly into SQL/Vector vid_filter; for larger channels, post-filter in Python.
+    channel_vid_set = set(video_meta_map.keys()) if (channel_name.lower() != "all" and video_meta_map) else None
+    if channel_vid_set is not None and not vid_filter and len(channel_vid_set) <= 500:
+        vid_filter = list(channel_vid_set)
 
     # ── AI VAGUE-MEMORY SEARCH MODE ──
     if mode == "ai":
@@ -435,10 +475,13 @@ def search():
         # Inject direct title/speaker/venue matches first
         for th in ai_title_hits:
             vid = th["video_id"]
+            meta = video_meta_map.get(vid, {})
             cand_map[vid] = {
                 "video_id": vid,
                 "title": th["title"],
                 "thumbnail": th["thumbnail"],
+                "channel_handle": meta.get("channel_handle"),
+                "channel_name": meta.get("channel_name"),
                 "speaker_matched": bool(th.get("matched_speakers")) or (vid in speaker_vid_set),
                 "title_matched": True,
                 "title_score": float(th.get("title_score", 75.0)),
@@ -450,12 +493,16 @@ def search():
         for source_list, kind in [(ai_fts, "fts"), (ai_vec, "semantic")]:
             for item in source_list:
                 vid = item["video_id"]
+                if channel_vid_set is not None and vid not in channel_vid_set:
+                    continue
                 if vid not in cand_map:
                     meta = video_meta_map.get(vid, {})
                     cand_map[vid] = {
                         "video_id": vid,
                         "title": meta.get("title") or None,
                         "thumbnail": meta.get("thumbnail") or f"https://img.youtube.com/vi/{vid}/mqdefault.jpg",
+                        "channel_handle": meta.get("channel_handle"),
+                        "channel_name": meta.get("channel_name"),
                         "speaker_matched": vid in speaker_vid_set,
                         "title_matched": False,
                         "title_score": 0.0,
@@ -556,6 +603,8 @@ def search():
                     "video_id": vid,
                     "title": c["title"],
                     "thumbnail": c["thumbnail"],
+                    "channel_handle": c.get("channel_handle"),
+                    "channel_name": c.get("channel_name"),
                     "title_matched": is_title_hit,
                     "result_type": r_type,
                     "ai_reason": rr["reason"],
@@ -571,6 +620,8 @@ def search():
                     "video_id": vid,
                     "title": c["title"],
                     "thumbnail": c["thumbnail"],
+                    "channel_handle": c.get("channel_handle"),
+                    "channel_name": c.get("channel_name"),
                     "title_matched": is_title_hit,
                     "result_type": r_type,
                     "ai_reason": None,
@@ -665,6 +716,8 @@ def search():
     def classify_and_add(source_results, source_kind):
         for item in source_results:
             vid = item["video_id"]
+            if channel_vid_set is not None and vid not in channel_vid_set:
+                continue
             if vid not in merged:
                 merged[vid] = {
                     "video_id": vid,
@@ -786,6 +839,8 @@ def search():
             "video_id": vid,
             "title": title or None,
             "thumbnail": meta.get("thumbnail") or f"https://img.youtube.com/vi/{vid}/mqdefault.jpg",
+            "channel_handle": meta.get("channel_handle"),
+            "channel_name": meta.get("channel_name"),
             "title_matched": title_matched,
             "result_type": r_type,
             "match_count": total_clip_hits,

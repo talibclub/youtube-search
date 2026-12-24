@@ -37,3 +37,9 @@ class Config:
     # Limit settings
     RATELIMIT_DEFAULT = "30 per minute"
 
+    # Supported YouTube Channels
+    SUPPORTED_CHANNELS = [
+        {"handle": "@AssabiqoonPublisher", "name": "สำนักพิมพ์อัซซาบิกูน"},
+        {"handle": "@MuslimsFriendFoundation", "name": "มูลนิธิเพื่อนมุสลิม"},
+    ]
+

@@ -523,17 +523,39 @@ def process_one_video(vid: str, title: str, db: TursoHTTP, pool: GeminiAudioPool
         shutil.rmtree(vid_dir, ignore_errors=True)
 
 
-def load_channel_videos():
-    p = os.path.join("backend", "cache", "channel_videos", "channel_videos__AssabiqoonPublisher_5000.json.gz")
-    if os.path.exists(p):
-        data = json.loads(gzip.decompress(open(p, "rb").read()).decode("utf-8"))
-        vids = data.get("videos", data) if isinstance(data, dict) else data
-        return [(v["id"], v.get("title", v["id"])) for v in vids if isinstance(v, dict) and v.get("id")]
-    return []
+def load_channel_videos(channel: str = "all"):
+    from backend.config import Config
+    handles = (
+        [c["handle"] for c in Config.SUPPORTED_CHANNELS]
+        if (not channel or channel.lower() == "all")
+        else [channel]
+    )
+    results = []
+    seen = set()
+    for handle in handles:
+        safe = "".join(c if c.isalnum() else "_" for c in handle)
+        p = os.path.join("backend", "cache", "channel_videos", f"channel_videos_{safe}_5000.json.gz")
+        if not os.path.exists(p):
+            # Auto-fetch channel video list if cache doesn't exist yet
+            try:
+                from backend.utils.youtube import YouTubeClient
+                yt = YouTubeClient(api_key=Config.YOUTUBE_API_KEY)
+                yt.fetch_channel_videos(handle, limit=5000)
+            except Exception as e:
+                print(f"[GeminiAudio] Failed to fetch channel videos for {handle}: {e}", flush=True)
+        if os.path.exists(p):
+            data = json.loads(gzip.decompress(open(p, "rb").read()).decode("utf-8"))
+            vids = data.get("videos", data) if isinstance(data, dict) else data
+            for v in vids:
+                if isinstance(v, dict) and v.get("id") and v["id"] not in seen:
+                    seen.add(v["id"])
+                    results.append((v["id"], v.get("title", v["id"])))
+    return results
 
 
 def main():
     parser = argparse.ArgumentParser(description="Native Gemini Audio Re-Transcription -> Turso Cloud DB")
+    parser.add_argument("--channel", type=str, default="all", help="Channel handle (e.g. @MuslimsFriendFoundation) or 'all' (default: all)")
     parser.add_argument("--workers", type=int, default=4, help="Parallel video workers (default: 4)")
     parser.add_argument("--limit", type=int, default=0, help="Max videos this run (0 = unlimited)")
     parser.add_argument("--reverse", action="store_true", help="Process oldest videos first")
@@ -544,7 +566,7 @@ def main():
     db = TursoHTTP()
     # Note: retranscribe_audit table already exists in Turso; avoid unnecessary write-lock DDL at startup.
 
-    all_vids = load_channel_videos()
+    all_vids = load_channel_videos(args.channel)
     title_map = dict(all_vids)
 
     if args.video_id:
