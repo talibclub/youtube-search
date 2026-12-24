@@ -117,6 +117,8 @@ export function App() {
   const [searchMode, setSearchMode] = useState<"exact" | "smart" | "ai">("exact");
   const [aiHint, setAiHint] = useState<string | null>(null);
   const [expandedTerms, setExpandedTerms] = useState<string[]>([]);
+  const [suggestedMode, setSuggestedMode] = useState<"exact" | "smart" | "ai" | null>(null);
+  const [suggestedReason, setSuggestedReason] = useState<string | null>(null);
   const [hasSearched, setHasSearched] = useState<boolean>(false);
   const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
   const [resultFilter, setResultFilter] = useState<"all" | "title" | "transcript">("all");
@@ -375,6 +377,8 @@ export function App() {
       setSearchPage(1);
       setAiHint(data.ai_hint || null);
       setExpandedTerms(Array.isArray(data.expanded_queries) ? data.expanded_queries : []);
+      setSuggestedMode(data.suggested_mode || null);
+      setSuggestedReason(data.suggested_reason || null);
 
       const nextHistory = [queryToUse, ...searchHistory.filter((q) => q !== queryToUse)].slice(0, 6);
       setSearchHistory(nextHistory);
@@ -1367,10 +1371,28 @@ export function App() {
 
             {!loading && hasSearched && searchResults.length === 0 && (
               <div className="empty-state">
-                <div className="empty-state-title">ไม่พบคำพูดที่ตรงกับ "{searchQuery}"</div>
+                <div className="empty-state-title">ไม่พบผลลัพธ์ที่ตรงกับ "{searchQuery}" ในโหมดนี้</div>
                 <div className="empty-state-sub">
-                  ลองเปลี่ยนคำค้นหาให้สั้นลง หรือสลับไปแท็บ "ถามผู้ช่วย AI" เพื่อให้ AI ช่วยค้นหาจากความหมาย
+                  {suggestedReason || "ลองเปลี่ยนคำค้นหาให้สั้นลง หรือสลับโหมดการค้นหาด้านบน"}
                 </div>
+                {suggestedMode && (
+                  <div style={{ marginTop: "1rem" }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => {
+                        setSearchMode(suggestedMode);
+                        handleSearch(undefined, searchQuery, suggestedMode);
+                      }}
+                    >
+                      {suggestedMode === "ai"
+                        ? 'ลองค้นด้วยโหมด "ค้นหาด้วย AI (จำได้คร่าวๆ)" แทน'
+                        : suggestedMode === "smart"
+                        ? 'ลองค้นด้วยโหมด "รวมคำพ้อง / สะกดใกล้เคียง" แทน'
+                        : 'ลองค้นด้วยโหมด "ตรงคำค้น (แม่นยำ)" แทน'}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>

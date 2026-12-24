@@ -453,6 +453,62 @@ def search_video_titles(
     return scored[:limit]
 
 
+def recommend_search_mode(query: str, current_mode: str, result_count: int) -> Dict[str, Optional[str]]:
+    """
+    Analyze the query shape/intent (zero-latency rule-based) to recommend the best
+    fallback search mode when the current mode returns 0 (or too few) results.
+    Returns {"suggested_mode": "exact"|"smart"|"ai"|None, "suggested_reason": str|None}.
+    """
+    q = (query or "").strip()
+    mode = (current_mode or "exact").lower()
+    if not q or result_count > 0:
+        return {"suggested_mode": None, "suggested_reason": None}
+
+    q_lower = q.lower()
+    words = [w for w in re.split(r"\s+", q) if w]
+
+    # Signals that the user is describing a video/memory/story rather than a short topic keyword
+    speaker_signals = ("อาจารย์", "อ.", "เชค", "ดร.", "วิทยากร", "บรรยายคู่", "คู่กับ", "บรรยายกับ", "พูดกับ")
+    venue_signals = ("ม.อ.", "มหาวิทยาลัย", "มัสยิด", "ปัตตานี", "หาดใหญ่", "วิทยาเขต", "kmutt", "psu", " ณ ", " ที่ ")
+    memory_signals = (
+        "จำได้ว่า", "จำได้คร่าว", "คลิปไหน", "ตอนไหน", "วิดีโอไหน", "บรรยายของ", "บรรยายเรื่อง",
+        "เรื่องที่", "ผู้ที่", "คนที่", "เคยพูด", "พูดถึง", "เล่าเรื่อง", "ทำไม", "ยังไง", "อย่างไร", "คืออะไร",
+    )
+
+    has_speaker = any(sig in q_lower for sig in speaker_signals)
+    has_venue = any(sig in q_lower for sig in venue_signals) or bool(re.search(r"ที่[\u0e00-\u0e7f]+", q))
+    has_memory = any(sig in q_lower for sig in memory_signals)
+    is_long_sentence = len(q) >= 24 or len(words) >= 4
+
+    needs_ai = has_speaker or has_venue or has_memory or is_long_sentence
+
+    if mode == "exact":
+        if needs_ai:
+            if has_speaker or has_venue:
+                reason = "คำค้นหานี้ระบุวิทยากร/สถานที่หรือลักษณะคลิป แนะนำให้ลองค้นในโหมด \"จำได้คร่าวๆ (AI)\""
+            else:
+                reason = "คำค้นหานี้เป็นประโยคบรรยายหรือเล่าความทรงจำ แนะนำให้ลองค้นในโหมด \"จำได้คร่าวๆ (AI)\""
+            return {"suggested_mode": "ai", "suggested_reason": reason}
+        return {
+            "suggested_mode": "smart",
+            "suggested_reason": "คำค้นหานี้เป็นคำหรือหัวข้อสั้นๆ แนะนำให้ลองค้นแบบ \"จำหัวข้อได้ / รวมคำพ้อง\" เพื่อหาคำสะกดหรือความหมายใกล้เคียง",
+        }
+
+    if mode == "smart":
+        return {
+            "suggested_mode": "ai",
+            "suggested_reason": "ยังไม่พบในโหมดนี้ แนะนำให้ลองค้นในโหมด \"จำได้คร่าวๆ (AI)\" เพื่อให้ AI ช่วยวิเคราะห์ชื่อคลิปและเนื้อหา",
+        }
+
+    # mode == "ai" with 0 results
+    if not needs_ai and len(q) <= 20:
+        return {
+            "suggested_mode": "smart",
+            "suggested_reason": "คำค้นหานี้เป็นคำสั้นๆ ลองค้นในโหมด \"จำหัวข้อได้ / รวมคำพ้อง\" หรือพิมพ์สั้นลงอีกเล็กน้อย",
+        }
+    return {"suggested_mode": None, "suggested_reason": None}
+
+
 def rerank_candidates_ai(query: str, candidates: List[Dict[str, Any]], api_key: str, context_map: Dict[tuple, str] = None) -> Dict[str, Dict[str, Any]]:
     """
     Use Gemini to verify and rerank top candidate videos against the user's vague description.

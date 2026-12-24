@@ -273,6 +273,7 @@ def search():
         expand_query_ai,
         analyze_vague_query_ai,
         search_video_titles,
+        recommend_search_mode,
         rerank_candidates_ai,
     )
     from backend.utils.search_db import search_sqlite_fts, search_sqlite_fts_grouped, search_vector
@@ -547,6 +548,8 @@ def search():
                 default=70.0,
             )
             is_title_hit = bool(c.get("title_matched") or c.get("speaker_matched"))
+            has_transcript_hits = len(c["matches"]) > 0
+            r_type = "both" if (is_title_hit and has_transcript_hits) else ("title" if is_title_hit else "transcript")
             if rr:
                 score = float(rr["relevance"])
                 verified_results.append({
@@ -554,6 +557,7 @@ def search():
                     "title": c["title"],
                     "thumbnail": c["thumbnail"],
                     "title_matched": is_title_hit,
+                    "result_type": r_type,
                     "ai_reason": rr["reason"],
                     "match_count": len(c["matches"]),
                     "max_score": round(score, 1),
@@ -568,6 +572,7 @@ def search():
                     "title": c["title"],
                     "thumbnail": c["thumbnail"],
                     "title_matched": is_title_hit,
+                    "result_type": r_type,
                     "ai_reason": None,
                     "match_count": len(c["matches"]),
                     "max_score": round(score, 1),
@@ -577,18 +582,26 @@ def search():
 
         verified_results.sort(key=lambda x: x["max_score"], reverse=True)
         secondary_results.sort(key=lambda x: x["max_score"], reverse=True)
-        final_results = verified_results + secondary_results[:max(0, 15 - len(verified_results))]
+        final_results = (verified_results + secondary_results[:max(0, 15 - len(verified_results))])[:25]
         logger.info(f"AI Search complete: '{query}' — {len(final_results)} verified videos returned.")
+        suggestion = recommend_search_mode(query, "ai", len(final_results))
         ai_payload = {
             "query": query,
             "mode": "ai",
             "ai_hint": ai_hint,
             "expanded_queries": list(dict.fromkeys(speaker_kws + title_kws + resolved_terms + search_phrases))[:10],
-            "results": final_results[:25],
+            "suggested_mode": suggestion["suggested_mode"],
+            "suggested_reason": suggestion["suggested_reason"],
+            "result_counts": {
+                "all": len(final_results),
+                "title": sum(1 for r in final_results if r.get("title_matched")),
+                "transcript": sum(1 for r in final_results if len(r.get("matches") or []) > 0),
+            },
+            "results": final_results,
         }
         if final_results:
             _search_cache_set(cache_key, ai_payload)
-        return jsonify(ai_payload), 200
+        return jsonify(_paginate_payload(ai_payload)), 200
 
     # Cross-script Thai <-> Arabic exact equivalents (without noisy English auto-CC)
     cross_script_terms = get_local_synonyms(query, include_english=False)
@@ -767,11 +780,14 @@ def search():
             + min(15.0, total_clip_hits * 1.5)
         )
 
+        has_transcript_hits = len(entry["matches"]) > 0
+        r_type = "both" if (title_matched and has_transcript_hits) else ("title" if title_matched else "transcript")
         results.append({
             "video_id": vid,
             "title": title or None,
             "thumbnail": meta.get("thumbnail") or f"https://img.youtube.com/vi/{vid}/mqdefault.jpg",
             "title_matched": title_matched,
+            "result_type": r_type,
             "match_count": total_clip_hits,
             "max_score": round(min(100.0, entry["best_match_score"]), 1),
             "best_score": round(min(100.0, entry["best_match_score"]), 1),
@@ -784,10 +800,18 @@ def search():
         r.pop("_rank_score", None)
 
     logger.info(f"Search complete [{mode}]: '{query}' — {len(results)} total videos matched (page {page}/{page_size}).")
+    suggestion = recommend_search_mode(query, mode, len(results))
     resp_payload = {
         "query": query,
         "mode": mode,
         "expanded_queries": expanded_queries,
+        "suggested_mode": suggestion["suggested_mode"],
+        "suggested_reason": suggestion["suggested_reason"],
+        "result_counts": {
+            "all": len(results),
+            "title": sum(1 for r in results if r.get("title_matched")),
+            "transcript": sum(1 for r in results if len(r.get("matches") or []) > 0),
+        },
         "results": results,
     }
     if results:
