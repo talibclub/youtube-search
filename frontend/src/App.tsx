@@ -119,6 +119,7 @@ export function App() {
   const [expandedTerms, setExpandedTerms] = useState<string[]>([]);
   const [hasSearched, setHasSearched] = useState<boolean>(false);
   const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
+  const [resultFilter, setResultFilter] = useState<"all" | "title" | "transcript">("all");
   const [totalSearchVideos, setTotalSearchVideos] = useState<number>(0);
   const [searchPage, setSearchPage] = useState<number>(1);
   const [hasMoreResults, setHasMoreResults] = useState<boolean>(false);
@@ -368,6 +369,7 @@ export function App() {
 
       const results = data.results || [];
       setSearchResults(results);
+      setResultFilter("all");
       setTotalSearchVideos(typeof data.total_videos === "number" ? data.total_videos : results.length);
       setHasMoreResults(Boolean(data.has_more));
       setSearchPage(1);
@@ -866,7 +868,7 @@ export function App() {
                 className="search-input"
                 placeholder={
                   searchMode === "ai"
-                    ? "พิมพ์เล่าคร่าวๆ ได้เลย เช่น อาจารย์อามีนพูดเรื่องผู้อ้างตัวเป็นนบีหลังนบีเสีย..."
+                    ? "พิมพ์เล่าหรือหาคลิปได้เลย เช่น อาจารย์อามีนกับอาจารย์ชารีฟบรรยายที่ ม.อ. หรือเรื่องผู้อ้างตัวเป็นนบี..."
                     : "พิมพ์คำหรือประโยคที่ต้องการค้นหา เช่น ซุนนะฮ์, เตาฮีด, التوحيد..."
                 }
                 value={searchQuery}
@@ -1109,18 +1111,58 @@ export function App() {
               </div>
             )}
 
-            {!loading && searchResults.length > 0 && (
+            {!loading && searchResults.length > 0 && (() => {
+              const titleMatchCount = searchResults.filter((r) => r.title_matched).length;
+              const transcriptMatchCount = searchResults.filter((r) => (r.matches?.length || 0) > 0).length;
+              const displayedResults =
+                resultFilter === "title"
+                  ? searchResults.filter((r) => r.title_matched)
+                  : resultFilter === "transcript"
+                  ? searchResults.filter((r) => (r.matches?.length || 0) > 0)
+                  : searchResults;
+
+              return (
               <>
-                <div className="results-header">
+                <div className="results-header" style={{ flexWrap: "wrap", gap: "0.65rem" }}>
                   <span>
                     พบผลลัพธ์ทั้งหมด {(totalSearchVideos || searchResults.length).toLocaleString()} วิดีโอ
                     {totalSearchVideos > searchResults.length
                       ? ` (กำลังแสดง ${searchResults.length.toLocaleString()})`
                       : ""}
                   </span>
+                  <div className="mode-toggle" role="group" aria-label="กรองประเภทผลลัพธ์">
+                    <button
+                      type="button"
+                      className={`mode-btn ${resultFilter === "all" ? "active" : ""}`}
+                      onClick={() => setResultFilter("all")}
+                    >
+                      ทั้งหมด ({searchResults.length})
+                    </button>
+                    <button
+                      type="button"
+                      className={`mode-btn ${resultFilter === "title" ? "active" : ""}`}
+                      onClick={() => setResultFilter("title")}
+                    >
+                      ตรงชื่อคลิป ({titleMatchCount})
+                    </button>
+                    <button
+                      type="button"
+                      className={`mode-btn ${resultFilter === "transcript" ? "active" : ""}`}
+                      onClick={() => setResultFilter("transcript")}
+                    >
+                      พบในคำพูด ({transcriptMatchCount})
+                    </button>
+                  </div>
                 </div>
 
-                {searchResults.map((result) => {
+                {displayedResults.length === 0 && (
+                  <div className="empty-state" style={{ padding: "2rem 1rem" }}>
+                    <div className="empty-state-title">ไม่มีผลลัพธ์ในหมวดนี้</div>
+                    <div className="empty-state-sub">ลองสลับไปดูหมวด "ทั้งหมด" หรืออีกหมวดหนึ่ง</div>
+                  </div>
+                )}
+
+                {displayedResults.map((result) => {
                   const videoInfo = videos.find((v) => v.id === result.video_id);
                   const title = (result as any).title || videoInfo?.title || `วิดีโอ ${result.video_id}`;
                   const thumbnail =
@@ -1143,7 +1185,7 @@ export function App() {
                             {title}
                             {result.title_matched && (
                               <span className="title-match-pill">
-                                {searchMode === "ai" ? "ตรงวิทยากร" : "ตรงชื่อคลิป"}
+                                {searchMode === "ai" ? "ตรงชื่อคลิป / วิทยากร" : "ตรงชื่อคลิป"}
                               </span>
                             )}
                           </h3>
@@ -1185,6 +1227,19 @@ export function App() {
                         </div>
                       )}
 
+                      {result.matches.length === 0 ? (
+                        <div className="result-matches">
+                          <div className="match-row" style={{ opacity: 0.85 }}>
+                            <div className="match-text-container">
+                              <p className="match-text" style={{ fontStyle: "normal" }}>
+                                พบคลิปนี้จากชื่อเรื่อง / วิทยากร / สถานที่ — กด{" "}
+                                <strong>เปิดใน YouTube ↗</strong> เพื่อดูคลิป หรือกด{" "}
+                                <strong>อ่านสคริปต์</strong> เพื่อดูเนื้อหา
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+                      ) : (
                       <div className="result-matches">
                         {result.matches.map((match, idx) => {
                           const isBookmarked = bookmarks.some(
@@ -1288,6 +1343,7 @@ export function App() {
                           </div>
                         )}
                       </div>
+                      )}
                     </article>
                   );
                 })}
@@ -1306,7 +1362,8 @@ export function App() {
                   </div>
                 )}
               </>
-            )}
+              );
+            })()}
 
             {!loading && hasSearched && searchResults.length === 0 && (
               <div className="empty-state">

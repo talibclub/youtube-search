@@ -272,6 +272,7 @@ def search():
         has_arabic,
         expand_query_ai,
         analyze_vague_query_ai,
+        search_video_titles,
         rerank_candidates_ai,
     )
     from backend.utils.search_db import search_sqlite_fts, search_sqlite_fts_grouped, search_vector
@@ -326,9 +327,10 @@ def search():
         has_embed_provider = bool((os.environ.get("CLOUDFLARE_ACCOUNT_ID") and os.environ.get("CLOUDFLARE_API_TOKEN")) or Config.GEMINI_API_KEY)
         has_vec_backend = bool((os.environ.get("PINECONE_HOST") and os.environ.get("PINECONE_API_KEY")) or (os.environ.get("TURSO_DATABASE_URL") and "turso.io" in os.environ.get("TURSO_DATABASE_URL", "")))
 
-        # Step 1: Analyze vague memory query -> speaker keywords, relaxed FTS phrases, and 2-3 HyDE spoken quotes
+        # Step 1: Analyze vague memory query -> speaker keywords, title/venue keywords, relaxed FTS phrases, and 2-3 HyDE spoken quotes
         analysis = analyze_vague_query_ai(query, gemini_key)
         speaker_kws = analysis.get("speaker_keywords", [])
+        title_kws = analysis.get("title_keywords", [])
         resolved_terms = analysis.get("resolved_terms", [])
         search_phrases = analysis.get("search_phrases", []) or [query]
         hyde_quotes = analysis.get("hyde_quotes", []) or [query]
@@ -348,6 +350,16 @@ def search():
             if matched_vids:
                 speaker_vid_ids = matched_vids[:850]
 
+        # Direct Video Title / Speaker / Venue Discovery (finds videos even without transcript hits!)
+        ai_title_hits = search_video_titles(
+            video_meta_map,
+            query=query,
+            speaker_keywords=speaker_kws,
+            title_keywords=title_kws + resolved_terms,
+            video_ids=vid_filter,
+            limit=15,
+        )
+
         # Clean out overly generic phrases that cause noisy prefix matches
         noisy_tokens = {"ผู้", "คน", "ที่", "การ", "ความ", "เรื่อง", "อิสลาม", "ศาสนา", "อาจารย์"}
         clean_phrases = []
@@ -361,7 +373,7 @@ def search():
             clean_phrases = search_phrases[:5]
 
         logger.info(
-            f"AI Search: '{query}' | speakers={speaker_kws} ({len(speaker_vid_ids) if speaker_vid_ids else 'all'} vids) | phrases={clean_phrases} | hyde={len(hyde_quotes)}"
+            f"AI Search: '{query}' | speakers={speaker_kws} ({len(speaker_vid_ids) if speaker_vid_ids else 'all'} vids) | title_hits={len(ai_title_hits)} | phrases={clean_phrases} | hyde={len(hyde_quotes)}"
         )
 
         # Step 2: Run fast FTS (no 421-ID IN clause on FTS5!) + Multi-Query HyDE Pinecone IN PARALLEL
@@ -415,9 +427,25 @@ def search():
             ai_fts = fut_fts.result()
             ai_vec = fut_vec.result()
 
-        # Merge candidates (boost videos found by BOTH FTS and Pinecone!)
+        # Merge candidates (boost videos found by title/metadata AND/OR FTS/Pinecone!)
         cand_map = {}
         speaker_vid_set = set(speaker_vid_ids) if speaker_vid_ids else set()
+
+        # Inject direct title/speaker/venue matches first
+        for th in ai_title_hits:
+            vid = th["video_id"]
+            cand_map[vid] = {
+                "video_id": vid,
+                "title": th["title"],
+                "thumbnail": th["thumbnail"],
+                "speaker_matched": bool(th.get("matched_speakers")) or (vid in speaker_vid_set),
+                "title_matched": True,
+                "title_score": float(th.get("title_score", 75.0)),
+                "matched_title_terms": list(dict.fromkeys((th.get("matched_speakers") or []) + (th.get("matched_keywords") or []))),
+                "matches": [],
+                "_kinds": {"title"},
+            }
+
         for source_list, kind in [(ai_fts, "fts"), (ai_vec, "semantic")]:
             for item in source_list:
                 vid = item["video_id"]
@@ -428,6 +456,9 @@ def search():
                         "title": meta.get("title") or None,
                         "thumbnail": meta.get("thumbnail") or f"https://img.youtube.com/vi/{vid}/mqdefault.jpg",
                         "speaker_matched": vid in speaker_vid_set,
+                        "title_matched": False,
+                        "title_score": 0.0,
+                        "matched_title_terms": [],
                         "matches": [],
                         "_kinds": {kind},
                     }
@@ -444,28 +475,38 @@ def search():
                             "score": round(float(m.get("score", 85.0)), 1),
                         })
 
-        # Build balanced top-15 pool for AI Reranker:
-        # Reserve up to 9 slots for top Pinecone semantic hits + up to 6 slots for top FTS hits
-        # so title-only speaker matches never crowd out true semantic hits (many channel videos omit host names in titles).
+        # Build balanced top-18 pool for AI Reranker:
+        # Combine multi-source hybrids + top title/venue/speaker matches + top Pinecone semantic hits + top FTS hits
+        title_vids = [item["video_id"] for item in ai_title_hits]
         vec_vids = [item["video_id"] for item in ai_vec]
         fts_vids = [item["video_id"] for item in ai_fts]
         top_pool_ids = []
         seen_pool = set()
-        # Hybrid hits (found by BOTH FTS and Pinecone) go first
-        for vid in vec_vids:
+
+        # 1. Hybrid hits (found by 2+ sources, e.g., title + semantic/FTS or FTS + semantic) go first
+        for vid in title_vids + vec_vids:
             if vid in cand_map and len(cand_map[vid].get("_kinds", ())) > 1 and vid not in seen_pool:
                 top_pool_ids.append(vid)
                 seen_pool.add(vid)
-        # Top Pinecone semantic hits (up to 10 total)
-        for vid in vec_vids:
-            if len(top_pool_ids) >= 10:
+        # 2. Strong direct video title/speaker/venue matches (up to 8 slots)
+        title_added = 0
+        for vid in title_vids:
+            if title_added >= 8 or len(top_pool_ids) >= 12:
                 break
             if vid in cand_map and vid not in seen_pool:
                 top_pool_ids.append(vid)
                 seen_pool.add(vid)
-        # Top FTS hits (fill up to 15 total)
+                title_added += 1
+        # 3. Top Pinecone semantic hits (fill up to 14 total)
+        for vid in vec_vids:
+            if len(top_pool_ids) >= 14:
+                break
+            if vid in cand_map and vid not in seen_pool:
+                top_pool_ids.append(vid)
+                seen_pool.add(vid)
+        # 4. Top FTS hits (fill up to 18 total)
         for vid in fts_vids:
-            if len(top_pool_ids) >= 15:
+            if len(top_pool_ids) >= 18:
                 break
             if vid in cand_map and vid not in seen_pool:
                 top_pool_ids.append(vid)
@@ -478,13 +519,13 @@ def search():
 
         candidates = [cand_map[vid] for vid in top_pool_ids]
 
-        # Step 3: Fetch ±30s surrounding context for top 10 candidates (1 best match each = fast <1s!)
+        # Step 3: Fetch ±30s surrounding context for top candidates that have transcript matches
         context_map = {}
         try:
             from backend.utils.search_db import fetch_batch_surrounding_context
             ctx_items = [
                 {"video_id": c["video_id"], "start": c["matches"][0]["start"], "text": c["matches"][0].get("text", "")}
-                for c in candidates[:10]
+                for c in candidates[:12]
                 if c.get("matches")
             ]
             if ctx_items:
@@ -492,8 +533,8 @@ def search():
         except Exception as ce:
             logger.warning(f"AI mode context fetch skipped: {ce}")
 
-        # AI Reranking & Verification with surrounding context (top 12 candidates)
-        rerank_map = rerank_candidates_ai(query, candidates[:12], gemini_key, context_map=context_map)
+        # AI Reranking & Verification with both title/metadata & surrounding context (top 18 candidates)
+        rerank_map = rerank_candidates_ai(query, candidates[:18], gemini_key, context_map=context_map)
 
         verified_results = []
         secondary_results = []
@@ -501,14 +542,18 @@ def search():
             vid = c["video_id"]
             rr = rerank_map.get(vid)
             c["matches"].sort(key=lambda m: m["start"])
-            best_raw = max((m.get("score", 70.0) for m in c["matches"]), default=70.0)
+            best_raw = max(
+                [float(m.get("score", 70.0)) for m in c["matches"]] + ([c["title_score"]] if c.get("title_matched") else []),
+                default=70.0,
+            )
+            is_title_hit = bool(c.get("title_matched") or c.get("speaker_matched"))
             if rr:
                 score = float(rr["relevance"])
                 verified_results.append({
                     "video_id": vid,
                     "title": c["title"],
                     "thumbnail": c["thumbnail"],
-                    "title_matched": c["speaker_matched"],
+                    "title_matched": is_title_hit,
                     "ai_reason": rr["reason"],
                     "match_count": len(c["matches"]),
                     "max_score": round(score, 1),
@@ -516,13 +561,13 @@ def search():
                     "matches": c["matches"][:8],
                 })
             else:
-                # Keep unverified high-confidence FTS/Pinecone hits below AI-verified ones instead of discarding all
+                # Keep unverified high-confidence title/FTS/Pinecone hits below AI-verified ones instead of discarding all
                 score = min(78.0, best_raw * 0.85)
                 secondary_results.append({
                     "video_id": vid,
                     "title": c["title"],
                     "thumbnail": c["thumbnail"],
-                    "title_matched": c["speaker_matched"],
+                    "title_matched": is_title_hit,
                     "ai_reason": None,
                     "match_count": len(c["matches"]),
                     "max_score": round(score, 1),
@@ -538,7 +583,7 @@ def search():
             "query": query,
             "mode": "ai",
             "ai_hint": ai_hint,
-            "expanded_queries": list(dict.fromkeys(resolved_terms + search_phrases))[:10],
+            "expanded_queries": list(dict.fromkeys(speaker_kws + title_kws + resolved_terms + search_phrases))[:10],
             "results": final_results[:25],
         }
         if final_results:
@@ -669,10 +714,37 @@ def search():
     classify_and_add(synonym_results, "synonym")
     classify_and_add(vector_results, "semantic")
 
+    # Also include videos whose titles match the query directly (even with 0 transcript hits)
+    if video_meta_map:
+        vid_filter_set = set(vid_filter) if vid_filter else None
+        for vid, meta in video_meta_map.items():
+            if vid in merged:
+                continue
+            if vid_filter_set is not None and vid not in vid_filter_set:
+                continue
+            title = meta.get("title") or ""
+            if not title:
+                continue
+            title_norm = normalize_text(title)
+            if (
+                raw_lower in title.lower()
+                or (norm_query and norm_query in title_norm)
+                or any(en in title_norm for en in exact_norms)
+            ):
+                merged[vid] = {
+                    "video_id": vid,
+                    "matches": [],
+                    "exact_hits": 0,
+                    "norm_hits": 0,
+                    "hit_count": 0,
+                    "best_match_score": 82.0,
+                    "title_only": True,
+                }
+
     # Build final ranked list across ALL matching videos (paginated on output)
     results = []
     for vid, entry in merged.items():
-        if not entry["matches"]:
+        if not entry["matches"] and not entry.get("title_only"):
             continue
 
         entry["matches"].sort(key=lambda m: (-m["score"], m["start"]))

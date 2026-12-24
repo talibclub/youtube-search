@@ -256,29 +256,33 @@ def _gemini_json_call(prompt: str, api_key: str, timeout: int = 8, temperature: 
 def analyze_vague_query_ai(query: str, api_key: str) -> Dict[str, Any]:
     """
     Use Gemini to understand a vague/descriptive Thai or Arabic memory query:
-    - Extracts speaker name(s) if mentioned (e.g., "อาจารย์อามีน" -> ["อามีน"])
+    - Extracts speaker name(s) if mentioned (e.g., "อาจารย์อามีน", "อาจารย์ชารีฟ" -> ["อามีน", "ชารีฟ"])
+    - Extracts title/metadata keywords (venues, universities, events, book/series names, main topics)
     - Resolves forgotten Islamic historical names/terms (e.g., "ผู้ที่อ้างตัวเป็นนบีหลังนบีเสีย" -> "มุซัยลิมะฮ์")
     - Generates likely Thai/Arabic transcript phrases including common auto-CC phonetic spellings
     - Returns a brief Thai explanation (ai_hint) for the user
     """
     fallback = {
         "speaker_keywords": [],
+        "title_keywords": [query],
         "resolved_terms": [query],
         "search_phrases": [query],
         "hyde_quotes": [query],
-        "ai_hint": f"กำลังค้นหาเนื้อหาที่เกี่ยวข้องกับ \"{query}\"",
+        "ai_hint": f"กำลังค้นหาคลิปและเนื้อหาที่เกี่ยวข้องกับ \"{query}\"",
     }
     if not api_key:
         return fallback
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
-    prompt = f"""คุณคือผู้เชี่ยวชาญด้านอิสลามศึกษา ประวัติศาสตร์อิสลาม และระบบค้นหาซับไตเติ้ล YouTube ภาษาไทย-อาหรับ
-ผู้ใช้พิมพ์คำค้นหาแบบคร่าวๆ จากความทรงจำ (ผู้ใช้อาจจำรายละเอียดบางจุดคลาดเคลื่อน เช่น ตัวเลข สถานที่ ชื่อเฉพาะ หรือตัวอย่างประกอบ):
+    prompt = f"""คุณคือผู้เชี่ยวชาญด้านอิสลามศึกษา ประวัติศาสตร์อิสลาม และระบบค้นหาคลิปและซับไตเติ้ล YouTube ภาษาไทย-อาหรับ
+ผู้ใช้พิมพ์คำค้นหาแบบคร่าวๆ จากความทรงจำ (อาจตามหาคลิปจากชื่อวิทยากร/สถานที่/งานบรรยาย หรือตามหาเรื่องที่พูดในคลิป และผู้ใช้อาจจำรายละเอียดบางจุดคลาดเคลื่อน เช่น ตัวเลข สถานที่ วิทยาเขต ชื่อเฉพาะ หรือตัวอย่างประกอบ):
 "{query}"
 
 จงวิเคราะห์คำค้นหานี้แล้วตอบกลับเป็น JSON Object ที่มีโครงสร้างดังนี้เท่านั้น:
 {{
-  "speaker_keywords": ["ชื่ออาจารย์หรือวิทยากรที่ผู้ใช้ระบุ (สั้นๆ เช่น 'อามีน', 'ชารีฟ', 'ยูนุส') หรือ [] ถ้าไม่ได้ระบุ"],
+  "speaker_keywords": ["ชื่ออาจารย์หรือวิทยากรทุกคนที่ผู้ใช้ระบุ (สั้นๆ เช่น 'อามีน', 'ชารีฟ', 'ยูนุส', 'ฟารีด') หรือ [] ถ้าไม่ได้ระบุ"],
+  "title_keywords": [
+    "คำสั้นๆ ที่น่าจะปรากฏในชื่อคลิป YouTube เช่น สถานที่/มหาวิทยาลัยทั้งชื่อย่อและชื่อเต็ม (เช่น 'ม.อ.', 'สงขลานครินทร์', 'PSU', 'ปัตตานี', 'หาดใหญ่', 'KMUTT'), ชื่องาน/ซีรีส์/หนังสือ, หรือหัวข้อหลัก สูงสุด 8 คำ"
+  ],
   "resolved_terms": ["ชื่อเฉพาะ/คำศัพท์อิสลามที่ผู้ใช้กำลังนึกถึง ทั้งภาษาไทยและอาหรับ (สูงสุด 5 คำ)"],
   "search_phrases": [
     "คำหรือวลีสั้นๆ 1-2 คำ ที่น่าจะปรากฏจริงในซับไตเติ้ล โดยตัดตัวเลขหรือสถานที่ที่อาจจำผิดออก เน้นคำแก่นเรื่องและคำที่อาจารย์มักใช้พูดจริง (เช่น 'เขียนหนังสือ', 'เล่มจบ', 'ดอกเบี้ย', 'การเงิน', 'มุซัยลิมะฮ์') สูงสุด 10 วลี"
@@ -286,12 +290,13 @@ def analyze_vague_query_ai(query: str, api_key: str) -> Dict[str, Any]:
   "hyde_quotes": [
     "ประโยคภาษาพูดสมมติแบบที่อาจารย์น่าจะพูดจริงในคลิปบรรยาย (2-3 ประโยคคนละมุม) โดยตัดตัวเลขเป๊ะๆ หรือชื่อสถานที่ที่ผู้ใช้อาจจำผิดออก แล้วขยายแก่นเรื่อง/คำที่เกี่ยวข้อง (เช่น ถ้าผู้ใช้จำว่า '40 เล่ม ฟิกฮ์การเงิน บิตคอยน์' ให้แต่งประโยคภาษาพูดเช่น 'มีเชคผู้รู้ท่านหนึ่งเขียนหนังสือคนเดียวหลายสิบเล่มจบเรื่องดอกเบี้ยและการเงิน' และ 'เรื่องดอกเบี้ยและการเงินเป็นฟิตนะห์ที่ใหญ่หลวงมากในยุคปัจจุบัน')"
   ],
-  "ai_hint": "สรุปสั้นๆ 1 ประโยคภาษาไทยว่า AI เข้าใจว่าผู้ใช้กำลังหาเรื่องอะไร"
+  "ai_hint": "สรุปสั้นๆ 1 ประโยคภาษาไทยว่า AI เข้าใจว่าผู้ใช้กำลังหาคลิปหรือเรื่องอะไร"
 }}
 
 กฎสำคัญ:
-- ห้ามใส่คำกว้างๆ ลอยๆ เช่น 'อิสลาม', 'ศาสนา', 'อาจารย์', 'พูดเรื่อง', 'จำได้ว่า', 'ผู้', 'คน', 'การ', 'ความ', 'เรื่อง' ใน search_phrases
-- ใน hyde_quotes ให้เขียนเป็นภาษาพูดบรรยายศาสนาภาษาไทยที่เป็นธรรมชาติ 2-3 ประโยค ครอบคลุมทั้งแก่นเรื่องหลักและคำพ้อง/หัวข้อใกล้เคียง (เช่น การเงิน <-> ดอกเบี้ย/ธุรกิจ) เพื่อให้ค้นหาด้วย Vector เจอแม้ผู้ใช้จำรายละเอียดปลีกย่อยผิด
+- ห้ามใส่คำกว้างๆ ลอยๆ เช่น 'อิสลาม', 'ศาสนา', 'อาจารย์', 'บรรยาย', 'พูดเรื่อง', 'จำได้ว่า', 'ผู้', 'คน', 'การ', 'ความ', 'เรื่อง', 'คลิป', 'วิดีโอ' ใน search_phrases หรือ title_keywords
+- ถ้าผู้ใช้ระบุสถานที่หรือมหาวิทยาลัย ให้ใส่ทั้งชื่อย่อและชื่อเต็ม/ชื่อภาษาอังกฤษใน title_keywords (เช่น 'ม.อ.ปัตตานี' -> ['ม.อ.', 'สงขลานครินทร์', 'PSU', 'ปัตตานี'])
+- ใน hyde_quotes ให้เขียนเป็นภาษาพูดบรรยายศาสนาภาษาไทยที่เป็นธรรมชาติ 2-3 ประโยค ครอบคลุมทั้งแก่นเรื่องหลักและคำพ้อง/หัวข้อใกล้เคียง เพื่อให้ค้นหาด้วย Vector เจอแม้ผู้ใช้จำรายละเอียดปลีกย่อยผิด
 - ตอบเป็น Raw JSON เท่านั้น ห้ามมีข้อความอื่น"""
 
     try:
@@ -300,6 +305,7 @@ def analyze_vague_query_ai(query: str, api_key: str) -> Dict[str, Any]:
             hyde = [str(x).strip() for x in parsed.get("hyde_quotes", []) if str(x).strip()][:3]
             return {
                 "speaker_keywords": [str(x).strip() for x in parsed.get("speaker_keywords", []) if str(x).strip()],
+                "title_keywords": [str(x).strip() for x in parsed.get("title_keywords", []) if str(x).strip()][:10],
                 "resolved_terms": [str(x).strip() for x in parsed.get("resolved_terms", []) if str(x).strip()],
                 "search_phrases": [str(x).strip() for x in parsed.get("search_phrases", []) if str(x).strip()],
                 "hyde_quotes": hyde or [query],
@@ -310,41 +316,180 @@ def analyze_vague_query_ai(query: str, api_key: str) -> Dict[str, Any]:
     return fallback
 
 
+def search_video_titles(
+    video_meta_map: Dict[str, Dict[str, Any]],
+    query: str,
+    speaker_keywords: List[str] = None,
+    title_keywords: List[str] = None,
+    video_ids: List[str] = None,
+    limit: int = 15,
+) -> List[Dict[str, Any]]:
+    """
+    Search channel video titles/metadata directly so users can find specific videos
+    by speakers, venues/universities, events, or title keywords even without transcript hits.
+    """
+    if not video_meta_map:
+        return []
+
+    def _clean_for_title(s: str) -> str:
+        t = normalize_text(s)
+        return re.sub(r"[\-_/|,()\[\]【】@\"'“”‘’]+", " ", t)
+
+    def _compact(s: str) -> str:
+        return re.sub(r"[\s\.]+", "", _clean_for_title(s))
+
+    def _kw_matches_title(raw_kw: str, title_raw_lower: str, title_clean: str, title_compact: str) -> bool:
+        kw_raw_lower = raw_kw.strip().lower()
+        kw_compact = _compact(raw_kw)
+        if not kw_compact or len(kw_compact) < 2:
+            return False
+        # Dotted abbreviations like "ม.อ." must match with the dot intact in the raw title
+        # so they never falsely match substrings like "ความอ่อนแอ" or "เสงี่ยม อ.อามีน"
+        if "." in kw_raw_lower:
+            dotted_core = kw_raw_lower.strip(".")
+            if dotted_core and dotted_core in title_raw_lower:
+                return True
+            return False
+        # Short Latin abbreviations (e.g. "psu", "kmutt") -> word boundary match
+        if kw_compact.isascii() and len(kw_compact) <= 5:
+            return bool(re.search(rf"(?<![a-z0-9]){re.escape(kw_compact)}(?![a-z0-9])", title_clean))
+        # Short Thai terms (2-3 chars) -> require match in space-preserving cleaned title
+        if len(kw_compact) <= 3:
+            return kw_compact in title_clean
+        return kw_compact in title_compact
+
+    stop_words = {
+        "อาจารย์", "อ", "ดร", "เชค", "บรรยาย", "คลิป", "วิดีโอ", "เรื่อง", "ที่", "กับ",
+        "ของ", "และ", "ใน", "การ", "ความ", "จำได้ว่า", "อยากหา", "หาคลิป", "อิสลาม", "ศาสนา",
+    }
+
+    norm_speakers = []
+    seen_sp = set()
+    for s in (speaker_keywords or []):
+        cs = _compact(s)
+        if cs and len(cs) >= 2 and cs not in stop_words and cs not in seen_sp:
+            seen_sp.add(cs)
+            norm_speakers.append(s.strip())
+
+    norm_title_kws = []
+    seen_kw = set(seen_sp)
+    for kw in (title_keywords or []):
+        ck = _compact(kw)
+        if ck and len(ck) >= 2 and ck not in stop_words and ck not in seen_kw:
+            seen_kw.add(ck)
+            norm_title_kws.append(kw.strip())
+
+    # Also extract fallback tokens directly from the raw query in case AI didn't run or missed a word
+    raw_compact = _compact(query)
+    for tok in re.split(r"[\s,/|@]+", query.strip()):
+        ct = _compact(tok)
+        if len(ct) >= 2 and ct not in stop_words and ct not in seen_kw and len(norm_title_kws) < 12:
+            seen_kw.add(ct)
+            norm_title_kws.append(tok.strip())
+
+    vid_set = set(video_ids) if video_ids else None
+    scored = []
+
+    for vid, meta in video_meta_map.items():
+        if vid_set is not None and vid not in vid_set:
+            continue
+        title = meta.get("title") or ""
+        if not title:
+            continue
+        title_raw_lower = title.lower()
+        title_clean = _clean_for_title(title)
+        title_compact = _compact(title)
+        if not title_compact:
+            continue
+
+        matched_speakers = [sp for sp in norm_speakers if _kw_matches_title(sp, title_raw_lower, title_clean, title_compact)]
+        matched_kws = [kw for kw in norm_title_kws if _kw_matches_title(kw, title_raw_lower, title_clean, title_compact)]
+        exact_full = bool(raw_compact and len(raw_compact) >= 3 and raw_compact in title_compact)
+
+        if not matched_speakers and not matched_kws and not exact_full:
+            continue
+
+        # Require meaningful specificity when only 1 speaker matched without any topic/venue keyword
+        # unless user only asked for a single speaker or matched multiple speakers
+        score = 0.0
+        if exact_full:
+            score += 95.0
+
+        # Speaker scoring: huge boost when ALL mentioned speakers appear together in the title
+        if norm_speakers:
+            sp_ratio = len(matched_speakers) / len(norm_speakers)
+            score += len(matched_speakers) * 24.0
+            if len(norm_speakers) >= 2 and len(matched_speakers) == len(norm_speakers):
+                score += 35.0  # Co-lecture match (e.g. both Amin AND Sharif)
+            elif sp_ratio == 1.0 and matched_kws:
+                score += 18.0
+
+        # Title/venue/event/topic keyword scoring
+        if matched_kws:
+            score += min(60.0, len(matched_kws) * 22.0)
+            if len(matched_kws) >= 2:
+                score += 12.0
+
+        # Cross-category bonus: both speaker AND venue/topic matched in title
+        if matched_speakers and matched_kws:
+            score += 20.0
+
+        # Avoid flooding with generic single-speaker videos when user also specified a venue/topic
+        if norm_title_kws and not matched_kws and len(matched_speakers) < max(2, len(norm_speakers)) and not exact_full:
+            score *= 0.45
+
+        if score >= 20.0:
+            scored.append({
+                "video_id": vid,
+                "title": title,
+                "thumbnail": meta.get("thumbnail") or f"https://img.youtube.com/vi/{vid}/mqdefault.jpg",
+                "title_score": round(min(100.0, score), 1),
+                "matched_speakers": matched_speakers,
+                "matched_keywords": matched_kws,
+                "all_speakers_matched": bool(norm_speakers and len(matched_speakers) == len(norm_speakers)),
+            })
+
+    scored.sort(key=lambda x: (-x["title_score"], -len(x["matched_speakers"]), -len(x["matched_keywords"])))
+    return scored[:limit]
+
+
 def rerank_candidates_ai(query: str, candidates: List[Dict[str, Any]], api_key: str, context_map: Dict[tuple, str] = None) -> Dict[str, Dict[str, Any]]:
     """
     Use Gemini to verify and rerank top candidate videos against the user's vague description.
-    Uses surrounding ±35s context when provided so multi-sentence stories are recognized accurately.
+    Evaluates BOTH video title/speaker/venue/event matches AND surrounding ±35s transcript context.
     Returns a map: video_id -> {"relevance": 0..100, "reason": "short Thai reason"}.
     """
     if not api_key or not candidates:
         return {}
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
     summary_lines = []
-    for c in candidates[:15]:
+    for c in candidates[:18]:
         vid = c["video_id"]
         title = c.get("title") or vid
         snip_parts = []
         for m in c.get("matches", [])[:2]:
             ctx_txt = (context_map or {}).get((vid, m.get("start"))) or m.get("text", "")
             snip_parts.append(f"[{m.get('timestamp', '')}] {ctx_txt[:320]}")
-        snippets = " | ".join(snip_parts)
-        summary_lines.append(f"- id: {vid} | title: {title} | snippets: {snippets}")
+        snippets = " | ".join(snip_parts) if snip_parts else "(ค้นเจอจากชื่อคลิป/วิทยากร/สถานที่ ไม่มีจุดสคริปต์เฉพาะ)"
+        matched_terms = c.get("matched_title_terms") or []
+        title_note = f" | title_hits: {', '.join(matched_terms)}" if matched_terms else ""
+        summary_lines.append(f"- id: {vid} | title: {title}{title_note} | snippets: {snippets}")
 
     prompt = f"""ผู้ใช้กำลังตามหาคลิปวิดีโอจากความทรงจำคร่าวๆ นี้:
 "{query}"
 
-นี่คือรายการคลิปที่ระบบค้นหามาได้พร้อมข้อความรอบๆ จุดที่พบ:
+นี่คือรายการคลิปที่ระบบค้นหามาได้ ทั้งจากชื่อคลิป/วิทยากร/สถานที่ และจากข้อความในสคริปต์:
 {chr(10).join(summary_lines)}
 
 กฎการคัดเลือกสำคัญ:
-- ผู้ใช้อาจจำรายละเอียดปลีกย่อยคลาดเคลื่อนได้ (เช่น จำตัวเลขผิดจาก 22 เล่มเป็น 40 เล่ม, จำสถานที่ผิด, หรือจำชื่อหัวข้อใกล้เคียงเช่น บิตคอยน์ vs ดอกเบี้ย/การเงิน)
-- ให้โฟกัสที่ "แก่นเรื่อง / เหตุการณ์ / เนื้อหาหลัก" ที่ตรงกับความทรงจำของผู้ใช้ แม้รายละเอียดบางจุดจะต่างจากที่ผู้ใช้จำ
-- คัดเลือกและให้คะแนนเฉพาะคลิปที่เกี่ยวข้อง (0-100 คะแนน) พร้อมอธิบายสั้นๆ 1 ประโยคว่าตรงประเด็นอย่างไร (ถ้ารายละเอียดในคลิปต่างจากที่ผู้ใช้จำ เช่น 22 เล่มแทน 40 เล่ม ให้ระบุด้วย)
+- ผู้ใช้อาจกำลังหา "ตัวคลิปวิดีโอ" จากชื่อวิทยากร (เช่น บรรยายร่วมกัน 2 ท่าน), สถานที่/มหาวิทยาลัย/งานบรรยาย, หรือชื่อเรื่อง แม้ไม่มี snippets สคริปต์ก็ให้คัดเลือกและให้คะแนนสูงได้ถ้าชื่อคลิป/วิทยากร/สถานที่ตรงหรือใกล้เคียงมาก
+- ผู้ใช้อาจจำรายละเอียดปลีกย่อยคลาดเคลื่อนได้ (เช่น จำวิทยาเขตผิดจาก ม.อ.หาดใหญ่ เป็น ม.อ.ปัตตานี, จำตัวเลขผิดจาก 22 เล่มเป็น 40 เล่ม, หรือจำสถานที่/หัวข้อใกล้เคียง)
+- ให้โฟกัสที่ "ตัวคลิป/วิทยากร/สถานที่/แก่นเรื่อง" ที่ตรงกับความทรงจำของผู้ใช้มากที่สุด และถ้าในคลิปมีรายละเอียดต่างจากที่ผู้ใช้จำ (เช่น เป็น ม.อ.หาดใหญ่ หรือเป็น @KMUTT แทน ม.อ.ปัตตานี) ให้ระบุบอกอย่างชัดเจนใน reason
+- คัดเลือกและให้คะแนนเฉพาะคลิปที่เกี่ยวข้อง (0-100 คะแนน) พร้อมอธิบายสั้นๆ 1 ประโยคว่าตรงกับที่หาอย่างไร
 
 ตอบเป็น JSON Array เท่านั้น:
 [
-  {{"video_id": "...", "relevance": 95, "reason": "อธิบายสั้นๆ ภาษาไทยว่าคลิปนี้พูดถึงเรื่องที่หาอย่างไร"}}
+  {{"video_id": "...", "relevance": 95, "reason": "อธิบายสั้นๆ ภาษาไทยว่าคลิปนี้ตรงกับที่หาอย่างไร (จากชื่อคลิป/วิทยากร/สถานที่ หรือเนื้อหาที่พูด)"}}
 ]
 เรียงจากคะแนนมากไปน้อย ตัดคลิปที่ไม่เกี่ยวออก (คะแนนต่ำกว่า 40 ไม่ต้องส่งกลับมา)"""
 
