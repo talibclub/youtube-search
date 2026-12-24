@@ -1005,9 +1005,10 @@ def generate_embeddings_cloudflare_bge_m3(
         "Content-Type": "application/json",
     }
     all_vecs: list[list[float]] = []
+    req_timeout = 8 if len(texts) == 1 else 30
     for i in range(0, len(texts), batch_size):
         batch = [(t or "").strip() or " " for t in texts[i : i + batch_size]]
-        resp = requests.post(url, headers=headers, json={"text": batch}, timeout=30)
+        resp = requests.post(url, headers=headers, json={"text": batch}, timeout=req_timeout)
         resp.raise_for_status()
         payload = resp.json()
         data = (payload.get("result") or {}).get("data") or []

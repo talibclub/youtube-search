@@ -971,38 +971,45 @@ def chat():
                     keywords = keywords.replace(word, " ")
                 keywords = " ".join(keywords.split())
                 
-                # Step 2: Search transcripts (True Hybrid: FTS + Vector)
+                # Step 2: Search transcripts (True Hybrid: FTS + Pinecone Vector IN PARALLEL!)
                 yield f"data: {json.dumps({'type': 'status', 'message': 'กำลังวิเคราะห์ความหมายและค้นหา...'}, ensure_ascii=False)}\n\n"
                 logger.info(f"RAG searching for keywords: {keywords}")
-                
-                # 1. FTS Search (exact multi-word first, then loose OR fallback with lower score cap)
-                fts_results = search_sqlite_fts(keywords, limit=5)
-                is_loose_fts = False
-                if not fts_results:
-                    words = [w for w in keywords.split() if len(w) > 2]
-                    if words:
-                        fts_results = search_sqlite_fts(words, limit=5)
-                        is_loose_fts = True
-                        for item in fts_results:
-                            item["max_score"] = min(item["max_score"], 72.0)
-                            for m in item["matches"]:
-                                m["score"] = min(m["score"], 72.0)
-                
-                # 2. Vector Search (Semantic) — ALWAYS run when configured so vague/conceptual questions find the right clip
-                vector_results = []
-                has_embed_provider = bool((os.environ.get("CLOUDFLARE_ACCOUNT_ID") and os.environ.get("CLOUDFLARE_API_TOKEN")) or Config.GEMINI_API_KEY)
-                db_url = os.environ.get("TURSO_DATABASE_URL")
-                if has_embed_provider and db_url and "turso.io" in db_url:
+
+                from concurrent.futures import ThreadPoolExecutor
+
+                def _chat_fts():
+                    res = search_sqlite_fts(keywords, limit=5)
+                    if not res:
+                        words = [w for w in keywords.split() if len(w) > 2]
+                        if words:
+                            res = search_sqlite_fts(words, limit=5)
+                            for item in res:
+                                item["max_score"] = min(item["max_score"], 72.0)
+                                for m in item["matches"]:
+                                    m["score"] = min(m["score"], 72.0)
+                    return res
+
+                def _chat_vec():
+                    has_embed_provider = bool((os.environ.get("CLOUDFLARE_ACCOUNT_ID") and os.environ.get("CLOUDFLARE_API_TOKEN")) or Config.GEMINI_API_KEY)
+                    has_vec_backend = bool((os.environ.get("PINECONE_HOST") and os.environ.get("PINECONE_API_KEY")) or (os.environ.get("TURSO_DATABASE_URL") and "turso.io" in os.environ.get("TURSO_DATABASE_URL", "")))
+                    if not (has_embed_provider and has_vec_backend):
+                        return []
                     try:
                         from backend.utils.youtube import generate_query_embedding
                         from backend.utils.search_db import search_vector
                         q_emb = generate_query_embedding(last_message)
                         if q_emb:
                             raw_vec = search_vector(q_emb, limit=6)
-                            # Keep only reasonably relevant semantic matches (cosine similarity >= 65%)
-                            vector_results = [r for r in raw_vec if r.get("max_score", 0) >= 65.0]
+                            return [r for r in raw_vec if r.get("max_score", 0) >= 65.0]
                     except Exception as ve:
                         logger.error(f"Vector search in chat failed: {ve}")
+                    return []
+
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    fut_fts = pool.submit(_chat_fts)
+                    fut_vec = pool.submit(_chat_vec)
+                    fts_results = fut_fts.result()
+                    vector_results = fut_vec.result()
                 
                 # Merge FTS and Vector (Hybrid) — boost clips found by BOTH
                 merged_dict = {}
@@ -1038,14 +1045,13 @@ def chat():
                     
                     context_map = fetch_batch_surrounding_context(context_items, window_seconds=30)
                     
-                    # Map video titles from frontend payload or local channel cache
+                    # Map video titles from frontend payload or cached channel map
                     video_list = data.get("videos", [])
-                    if not video_list:
-                        try:
-                            video_list = youtube_client.fetch_channel_videos(channel_name or "@AssabiqoonPublisher", limit=5000)
-                        except Exception:
-                            video_list = []
-                    video_title_map = {v.get("id"): v.get("title") for v in video_list}
+                    if video_list:
+                        video_title_map = {v.get("id"): v.get("title") for v in video_list}
+                    else:
+                        meta_map = _get_cached_video_meta_map(channel_name or "@AssabiqoonPublisher")
+                        video_title_map = {vid_k: (m.get("title") if isinstance(m, dict) else None) for vid_k, m in meta_map.items()}
                     
                     context_text = "อ้างอิงจากข้อมูลซับไตเติ้ลในฐานข้อมูล:\n"
                     for r in top_matches:
