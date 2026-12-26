@@ -825,8 +825,10 @@ def search():
 
         verified_results.sort(key=lambda x: x["max_score"], reverse=True)
         secondary_results.sort(key=lambda x: x["max_score"], reverse=True)
-        final_results = (verified_results + secondary_results[:max(0, 15 - len(verified_results))])[:25]
-        logger.info(f"AI Search complete: '{query}' — {len(final_results)} verified videos returned.")
+        # Keep AI-verified top clips FIRST, followed by remaining candidate clips (paginated via "ดูคลิปเพิ่มเติม")
+        # so users who can't remember exact details can still browse past #15 and see all related series playlists!
+        final_results = (verified_results + secondary_results)[:75]
+        logger.info(f"AI Search complete: '{query}' — {len(verified_results)} AI-verified + {len(final_results) - len(verified_results)} secondary videos returned.")
         suggestion = recommend_search_mode(query, "ai", len(final_results))
         ai_payload = {
             "query": query,
