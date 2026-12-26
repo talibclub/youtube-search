@@ -9,6 +9,15 @@ interface Video {
   thumbnail: string;
 }
 
+interface Playlist {
+  id: string;
+  title: string;
+  channel_handle?: string;
+  channel_name?: string;
+  video_count: number;
+  video_ids: string[];
+}
+
 interface Match {
   text: string;
   start: number;
@@ -96,6 +105,14 @@ const CHANNEL_OPTIONS = [
   { handle: "@MuslimsFriendFoundation", label: "มูลนิธิเพื่อนมุสลิม" },
 ];
 
+const SPEAKER_QUICK_FILTERS = [
+  { key: "อามีน", label: "อ.อามีน ลอนา" },
+  { key: "ชารีฟ", label: "อ.ชารีฟ วงศ์เสงี่ยม" },
+  { key: "ฟารีด", label: "อ.ฟารีด เฟ็นดี้" },
+  { key: "ยูนุส", label: "อ.ยูนุส" },
+  { key: "อารัช", label: "อ.อารัช" },
+];
+
 const getErrorMessage = (error: any, fallback: string): string => {
   if (!error) return fallback;
   if (typeof error === "object") {
@@ -146,6 +163,9 @@ export function App() {
   // Filter panel
   const [isFilterExpanded, setIsFilterExpanded] = useState<boolean>(false);
   const [videoSearchText, setVideoSearchText] = useState<string>("");
+  const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  const [selectedPlaylistId, setSelectedPlaylistId] = useState<string>("");
+  const [selectedSpeaker, setSelectedSpeaker] = useState<string>("");
 
   // Full transcript & Book-draft modal
   const [activeTranscriptVideoId, setActiveTranscriptVideoId] = useState<string | null>(null);
@@ -194,7 +214,55 @@ export function App() {
 
   useEffect(() => {
     fetchVideos(channelName);
+    fetchPlaylists(channelName);
   }, []);
+
+  const fetchPlaylists = async (targetChannel: string) => {
+    try {
+      const res = await fetch(
+        `${API_BASE}/api/channel-playlists?channel_name=${encodeURIComponent(targetChannel || "all")}`
+      );
+      if (res.ok) {
+        const data = await res.json();
+        setPlaylists(Array.isArray(data.playlists) ? data.playlists : []);
+      }
+    } catch {
+      // ignore playlist fetch failure
+    }
+  };
+
+  const handleSelectPlaylist = (playlistId: string) => {
+    setSelectedPlaylistId(playlistId);
+    setSelectedSpeaker("");
+    if (!playlistId) {
+      setSelectedVideoIds(videos.map((v) => v.id));
+      return;
+    }
+    const pl = playlists.find((p) => p.id === playlistId);
+    if (pl && pl.video_ids.length > 0) {
+      setSelectedVideoIds(pl.video_ids);
+      addToast(`กรองเฉพาะเพลย์ลิสต์ "${pl.title}" (${pl.video_ids.length} คลิป)`);
+    }
+  };
+
+  const handleSelectSpeakerFilter = (speakerKey: string) => {
+    setSelectedPlaylistId("");
+    if (selectedSpeaker === speakerKey) {
+      setSelectedSpeaker("");
+      setSelectedVideoIds(videos.map((v) => v.id));
+      return;
+    }
+    setSelectedSpeaker(speakerKey);
+    const matchedIds = videos
+      .filter((v) => (v.title || "").toLowerCase().includes(speakerKey.toLowerCase()))
+      .map((v) => v.id);
+    if (matchedIds.length > 0) {
+      setSelectedVideoIds(matchedIds);
+      addToast(`กรองเฉพาะคลิปที่มีชื่อ "${speakerKey}" (${matchedIds.length} คลิป)`);
+    } else {
+      addToast(`ไม่พบคลิปที่มี "${speakerKey}" ในชื่อคลิป`, "error");
+    }
+  };
 
   useEffect(() => {
     if (activeTab === "dashboard") {
@@ -908,7 +976,10 @@ export function App() {
                     className={`mode-btn ${channelName === ch.handle ? "active" : ""}`}
                     onClick={() => {
                       setChannelName(ch.handle);
+                      setSelectedPlaylistId("");
+                      setSelectedSpeaker("");
                       fetchVideos(ch.handle);
+                      fetchPlaylists(ch.handle);
                       if (searchQuery.trim()) {
                         handleSearch(undefined, searchQuery, searchMode, ch.handle);
                       }
@@ -1017,8 +1088,8 @@ export function App() {
             )}
 
             {/* Status bar & filter toggle */}
-            <div className="status-bar">
-              <div className="status-left">
+            <div className="status-bar" style={{ flexWrap: "wrap", gap: "0.5rem" }}>
+              <div className="status-left" style={{ flexWrap: "wrap", gap: "0.5rem" }}>
                 <span className={`dot ${videosLoading ? "loading" : ""}`} />
                 <span>
                   {videosLoading
@@ -1027,13 +1098,41 @@ export function App() {
                     ? `พร้อมค้นหาจาก ${selectedVideoIds.length || videos.length} / ${videos.length} วิดีโอ`
                     : "พร้อมค้นหาจากฐานข้อมูลทั้งหมด"}
                 </span>
+                {selectedPlaylistId && (
+                  <span className="chip chip-history" style={{ margin: 0 }}>
+                    <span>
+                      เพลย์ลิสต์: {playlists.find((p) => p.id === selectedPlaylistId)?.title || selectedPlaylistId}
+                    </span>
+                    <button
+                      type="button"
+                      className="chip-del"
+                      aria-label="ล้างตัวกรองเพลย์ลิสต์"
+                      onClick={() => handleSelectPlaylist("")}
+                    >
+                      ×
+                    </button>
+                  </span>
+                )}
+                {selectedSpeaker && (
+                  <span className="chip chip-history" style={{ margin: 0 }}>
+                    <span>วิทยากร: {selectedSpeaker}</span>
+                    <button
+                      type="button"
+                      className="chip-del"
+                      aria-label="ล้างตัวกรองวิทยากร"
+                      onClick={() => handleSelectSpeakerFilter(selectedSpeaker)}
+                    >
+                      ×
+                    </button>
+                  </span>
+                )}
               </div>
               <button
                 type="button"
                 className="btn btn-ghost"
                 onClick={() => setIsFilterExpanded(!isFilterExpanded)}
               >
-                {isFilterExpanded ? "ซ่อนตัวกรอง ▲" : "ตัวกรองวิดีโอ ▼"}
+                {isFilterExpanded ? "ซ่อนตัวกรอง ▲" : "ตัวกรองวิดีโอ / เพลย์ลิสต์ ▼"}
               </button>
             </div>
 
@@ -1042,6 +1141,47 @@ export function App() {
             {/* Collapsible Filter Panel */}
             {isFilterExpanded && (
               <div className="filter-panel">
+                {/* Playlist Filter */}
+                {playlists.length > 0 && (
+                  <div style={{ marginBottom: "0.85rem" }}>
+                    <label className="field-label">กรองตามเพลย์ลิสต์ ({playlists.length} เพลย์ลิสต์)</label>
+                    <select
+                      className="text-input"
+                      value={selectedPlaylistId}
+                      onChange={(e) => handleSelectPlaylist(e.target.value)}
+                    >
+                      <option value="">— ทุกเพลย์ลิสต์ ({videos.length} วิดีโอ) —</option>
+                      {playlists.map((pl) => (
+                        <option key={pl.id} value={pl.id}>
+                          {pl.title} ({pl.video_count} คลิป)
+                          {channelName === "all" && pl.channel_name ? ` · ${pl.channel_name}` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {/* Quick Speaker Filter Chips */}
+                <div style={{ marginBottom: "0.85rem" }}>
+                  <label className="field-label">กรองด่วนตามชื่อวิทยากร</label>
+                  <div className="chips-row" style={{ marginTop: "0.25rem" }}>
+                    {SPEAKER_QUICK_FILTERS.map((sp) => (
+                      <button
+                        key={sp.key}
+                        type="button"
+                        className={`chip ${selectedSpeaker === sp.key ? "active" : ""}`}
+                        style={
+                          selectedSpeaker === sp.key
+                            ? { background: "var(--accent)", color: "#fff", borderColor: "var(--accent)" }
+                            : undefined
+                        }
+                        onClick={() => handleSelectSpeakerFilter(sp.key)}
+                      >
+                        {sp.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 <div style={{ display: "flex", gap: "0.6rem", alignItems: "flex-end" }}>
                   <div style={{ flex: 1 }}>
                     <label className="field-label">ชื่อช่อง YouTube</label>

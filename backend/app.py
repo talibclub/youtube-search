@@ -136,6 +136,65 @@ def get_channels():
     return jsonify({"channels": Config.SUPPORTED_CHANNELS}), 200
 
 
+_playlists_cache: dict = {}
+
+def _load_channel_playlists(channel_name: str) -> list:
+    import gzip, json
+    key = (channel_name or "all").strip()
+    now = time.time()
+    cached = _playlists_cache.get(key)
+    if cached and now < cached["expires_at"]:
+        return cached["data"]
+
+    handles = (
+        [c["handle"] for c in Config.SUPPORTED_CHANNELS]
+        if key.lower() == "all"
+        else [key]
+    )
+    out = []
+    seen_pids = set()
+    base_dirs = [
+        os.path.join(youtube_client.db_manager.writable_cache_dir, "channel_playlists"),
+        os.path.join(youtube_client.db_manager.bundled_cache_dir, "channel_playlists"),
+    ]
+    for handle in handles:
+        safe = "".join(c if c.isalnum() else "_" for c in handle)
+        fname = f"playlists_{safe}.json.gz"
+        loaded = None
+        for d in base_dirs:
+            p = os.path.join(d, fname)
+            if os.path.exists(p):
+                try:
+                    with gzip.open(p, "rt", encoding="utf-8") as f:
+                        loaded = json.load(f)
+                    break
+                except Exception as e:
+                    logger.warning(f"Failed reading playlist cache {p}: {e}")
+        if isinstance(loaded, list):
+            for pl in loaded:
+                pid = pl.get("id")
+                if pid and pid not in seen_pids:
+                    seen_pids.add(pid)
+                    out.append(pl)
+
+    out.sort(key=lambda x: -int(x.get("video_count") or 0))
+    _playlists_cache[key] = {"data": out, "expires_at": now + 1800}
+    return out
+
+
+@app.route("/api/channel-playlists", methods=["GET", "POST"])
+def get_channel_playlists():
+    if request.method == "POST":
+        data = request.get_json() or {}
+        channel_name = sanitize_input(data.get("channel_name", "")) or "all"
+    else:
+        channel_name = sanitize_input(request.args.get("channel_name", "")) or "all"
+    playlists = _load_channel_playlists(channel_name)
+    resp = jsonify({"playlists": playlists})
+    resp.headers["Cache-Control"] = "public, max-age=300, s-maxage=1800"
+    return resp, 200
+
+
 @app.route("/api/channel-videos", methods=["POST"])
 def get_channel_videos():
     data = request.get_json() or {}
