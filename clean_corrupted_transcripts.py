@@ -342,7 +342,10 @@ def sync_clean_and_dict(db: TursoHTTP):
     print(f"[FastSync COMPLETE] Clean={len(clean_vids)} + DictOnly={done_dict_only} ({len(clean_vids)+done_dict_only} videos completed immediately!)")
 
 
-def process_one_video(vid: str, db: TursoHTTP, proofreader: MultiKeyProofreader, full_mode: bool, dry_run: bool):
+LOCAL_REPAIR_DIR = os.path.join("backend", "cache", "local_repaired")
+
+
+def process_one_video(vid: str, db: TursoHTTP, proofreader: MultiKeyProofreader, full_mode: bool, dry_run: bool, local_only: bool = False):
     rs = db.exec([("SELECT rowid, text FROM transcripts WHERE video_id = ? ORDER BY start_time ASC", [vid])])[0]["response"]["result"]["rows"]
     segs = [(int(r[0]["value"]), r[1]["value"] or "") for r in rs]
     if not segs:
@@ -350,19 +353,27 @@ def process_one_video(vid: str, db: TursoHTTP, proofreader: MultiKeyProofreader,
 
     # Apply exact dictionary fixes cleanly first
     dict_updates = []
+    local_changes = []  # (rowid, new_txt, norm_txt)
     working_segs = []
     for rid, txt in segs:
         d_txt = apply_exact_dict(txt)
         if d_txt != txt:
-            dict_updates.append(("UPDATE transcripts SET text = ?, norm_text = ? WHERE rowid = ?", [d_txt, normalize_thai(d_txt), rid]))
+            n_txt = normalize_thai(d_txt)
+            dict_updates.append(("UPDATE transcripts SET text = ?, norm_text = ? WHERE rowid = ?", [d_txt, n_txt, rid]))
+            local_changes.append((rid, d_txt, n_txt))
         working_segs.append((rid, d_txt))
 
     bad_idx = list(range(len(working_segs))) if full_mode else [i for i, (_, txt) in enumerate(working_segs) if AI_CORRUPTION_RE.search(txt)]
     if not bad_idx:
         if not dry_run:
-            for u in range(0, len(dict_updates), 50):
-                db.exec(dict_updates[u : u + 50])
-            db.exec([("INSERT OR REPLACE INTO repaired_videos (video_id, lines_fixed) VALUES (?, ?)", [vid, len(dict_updates)])])
+            if local_only:
+                os.makedirs(LOCAL_REPAIR_DIR, exist_ok=True)
+                with open(os.path.join(LOCAL_REPAIR_DIR, f"{vid}.json"), "w", encoding="utf-8") as lf:
+                    json.dump({"video_id": vid, "lines_fixed": len(local_changes), "updates": local_changes}, lf, ensure_ascii=False)
+            else:
+                for u in range(0, len(dict_updates), 50):
+                    db.exec(dict_updates[u : u + 50])
+                db.exec([("INSERT OR REPLACE INTO repaired_videos (video_id, lines_fixed) VALUES (?, ?)", [vid, len(dict_updates)])])
         return (vid, len(dict_updates), len(segs), "clean_or_dict")
 
     if dry_run:
@@ -386,8 +397,8 @@ def process_one_video(vid: str, db: TursoHTTP, proofreader: MultiKeyProofreader,
     if cur_chunk:
         chunks.append(cur_chunk)
 
-    # Save deterministic dictionary fixes immediately
-    if dict_updates:
+    # Save deterministic dictionary fixes immediately (unless local_only)
+    if dict_updates and not local_only:
         for u in range(0, len(dict_updates), 50):
             db.exec(dict_updates[u : u + 50])
 
@@ -409,18 +420,26 @@ def process_one_video(vid: str, db: TursoHTTP, proofreader: MultiKeyProofreader,
             if new_txt and len(old_txt) > 80 and len(new_txt) < len(old_txt) * 0.35 and "[ช่วงอ่านดุอาอ์/เสียงไม่ชัด]" not in new_txt:
                 continue
             if new_txt and new_txt != old_txt:
+                n_txt = normalize_thai(new_txt)
                 chunk_updates.append((
                     "UPDATE transcripts SET text = ?, norm_text = ? WHERE rowid = ?",
-                    [new_txt, normalize_thai(new_txt), old_rowid],
+                    [new_txt, n_txt, old_rowid],
                 ))
+                local_changes.append((old_rowid, new_txt, n_txt))
         if chunk_updates:
-            for u in range(0, len(chunk_updates), 50):
-                db.exec(chunk_updates[u : u + 50])
+            if not local_only:
+                for u in range(0, len(chunk_updates), 50):
+                    db.exec(chunk_updates[u : u + 50])
             total_ai_fixed += len(chunk_updates)
 
     total_fixed = len(dict_updates) + total_ai_fixed
     if chunks_ok > 0 and chunks_failed == 0:
-        db.exec([("INSERT OR REPLACE INTO repaired_videos (video_id, lines_fixed) VALUES (?, ?)", [vid, total_fixed])])
+        if local_only:
+            os.makedirs(LOCAL_REPAIR_DIR, exist_ok=True)
+            with open(os.path.join(LOCAL_REPAIR_DIR, f"{vid}.json"), "w", encoding="utf-8") as lf:
+                json.dump({"video_id": vid, "lines_fixed": total_fixed, "updates": local_changes}, lf, ensure_ascii=False)
+        else:
+            db.exec([("INSERT OR REPLACE INTO repaired_videos (video_id, lines_fixed) VALUES (?, ?)", [vid, total_fixed])])
         return (vid, total_fixed, len(segs), "fixed" if total_fixed > 0 else "verified_ok")
     elif chunks_ok > 0:
         # Partial progress was saved to DB, but leave unchecked in repaired_videos so next run finishes remaining chunks
@@ -439,14 +458,16 @@ def main():
     parser.add_argument("--dry-run", action="store_true", help="Only scan without modifying DB")
     parser.add_argument("--only-bar5-done", action="store_true", help="Only QA videos already marked 'done' in retranscribe_audit (Bar 5 pipeline)")
     parser.add_argument("--sync-clean-and-dict", action="store_true", help="Mark 591 clean videos + fix 72k exact spelling typos via local backup index first")
+    parser.add_argument("--local-only", action="store_true", help="Save repaired lines locally in backend/cache/local_repaired/ (0 Turso writes)")
     args = parser.parse_args()
 
     db = TursoHTTP()
-    db.exec([
-        "CREATE TABLE IF NOT EXISTS repaired_videos (video_id TEXT PRIMARY KEY, lines_fixed INTEGER DEFAULT 0, repaired_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
-    ])
+    if not args.local_only:
+        db.exec([
+            "CREATE TABLE IF NOT EXISTS repaired_videos (video_id TEXT PRIMARY KEY, lines_fixed INTEGER DEFAULT 0, repaired_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
+        ])
 
-    if args.sync_clean_and_dict:
+    if args.sync_clean_and_dict and not args.local_only:
         sync_clean_and_dict(db)
         if args.limit == 0:
             return
@@ -455,15 +476,17 @@ def main():
         todo_vids = [args.video_id]
     else:
         done_rep = {r[0]["value"] for r in db.exec(["SELECT video_id FROM repaired_videos"])[0]["response"]["result"]["rows"]}
+        if args.local_only and os.path.isdir(LOCAL_REPAIR_DIR):
+            done_rep |= {os.path.splitext(fn)[0] for fn in os.listdir(LOCAL_REPAIR_DIR) if fn.endswith(".json")}
         if args.only_bar5_done:
-            db.exec(["CREATE TABLE IF NOT EXISTS retranscribe_audit (video_id TEXT PRIMARY KEY, status TEXT DEFAULT 'pending', reason TEXT, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"])
             all_vids = [r[0]["value"] for r in db.exec(["SELECT video_id FROM retranscribe_audit WHERE status = 'done'"])[0]["response"]["result"]["rows"]]
         else:
             all_vids = [r[0]["value"] for r in db.exec(["SELECT video_id FROM transcribed_videos"])[0]["response"]["result"]["rows"]]
         ordered = list(reversed(all_vids)) if args.reverse else all_vids
         todo_vids = [v for v in ordered if v not in done_rep][: args.limit]
         mode_tag = " [ONLY BAR5 DONE]" if args.only_bar5_done else ""
-        print(f"Total Eligible={len(all_vids)}{mode_tag} | Already QA-checked={len(done_rep)} | Batch queued={len(todo_vids)} (workers={args.workers})")
+        loc_tag = " [LOCAL-ONLY 0-WRITES]" if args.local_only else ""
+        print(f"Total Eligible={len(all_vids)}{mode_tag}{loc_tag} | Already QA-checked={len(done_rep)} | Batch queued={len(todo_vids)} (workers={args.workers})")
 
     proofreader = None if args.dry_run else MultiKeyProofreader()
     t_all = time.time()
@@ -471,7 +494,7 @@ def main():
     total_lines = 0
 
     with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
-        futures = {pool.submit(process_one_video, vid, db, proofreader, args.full, args.dry_run): vid for vid in todo_vids}
+        futures = {pool.submit(process_one_video, vid, db, proofreader, args.full, args.dry_run, args.local_only): vid for vid in todo_vids}
         for done_idx, fut in enumerate(as_completed(futures), 1):
             vid = futures[fut]
             try:

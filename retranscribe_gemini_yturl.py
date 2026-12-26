@@ -261,7 +261,7 @@ class GeminiYTUrlPool:
         return [], "rate_limited"
 
 
-def process_one_video(vid: str, title: str, duration_s: int, db: TursoHTTP, pool: GeminiYTUrlPool):
+def process_one_video(vid: str, title: str, duration_s: int, db: TursoHTTP, pool: GeminiYTUrlPool, local_only: bool = False):
     t0 = time.time()
     if _STOP_EVENT.is_set():
         return (vid, "stopped", _STOP_REASON, 0.0)
@@ -351,6 +351,9 @@ def process_one_video(vid: str, title: str, duration_s: int, db: TursoHTTP, pool
     with open(cache_file, "w", encoding="utf-8") as cf:
         json.dump({"video_id": vid, "title": title, "rows": rows}, cf, ensure_ascii=False)
 
+    if local_only:
+        return (vid, "ok", f"{len(ranges)} chunks, {len(rows)} segs ({','.join(sorted(used_models)[:2])}) [Local-only]", time.time() - t0)
+
     try:
         save_video_transcript(db, vid, rows)
         try:
@@ -368,6 +371,7 @@ def main():
     parser.add_argument("--limit", type=int, default=0, help="Max videos this run (0 = unlimited)")
     parser.add_argument("--reverse", action="store_true", help="Process oldest videos first")
     parser.add_argument("--video-id", type=str, default="", help="Transcribe a single video_id")
+    parser.add_argument("--local-only", action="store_true", help="Save transcripts locally only (0 Turso writes)")
     args = parser.parse_args()
 
     db = TursoHTTP()
@@ -415,7 +419,7 @@ def main():
     t_all = time.time()
 
     with ThreadPoolExecutor(max_workers=max(1, args.workers)) as ex:
-        fut_map = {ex.submit(process_one_video, vid, title, dur_s, db, pool): (vid, title) for vid, title, dur_s in todo}
+        fut_map = {ex.submit(process_one_video, vid, title, dur_s, db, pool, args.local_only): (vid, title) for vid, title, dur_s in todo}
         for idx, fut in enumerate(as_completed(fut_map), 1):
             vid, title = fut_map[fut]
             v, status, detail, elapsed = fut.result()

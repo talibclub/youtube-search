@@ -750,7 +750,8 @@ def get_db_stats(force_refresh: bool = False) -> Dict[str, Any]:
         book_draft_count = 0
         book_draft_ids = []
         try:
-            rs_drafts = client.execute("SELECT video_id FROM book_drafts")
+            # Track v2 clean-Gemini book drafts only (resets Bar 2 to 0 without deleting old drafts = 0 Turso Row Writes!)
+            rs_drafts = client.execute("SELECT video_id FROM book_drafts WHERE updated_at >= '2026-12-26 00:00:00'")
             book_draft_ids = [r[0] for r in rs_drafts.rows]
             book_draft_count = len(book_draft_ids)
         except Exception:
