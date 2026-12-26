@@ -308,9 +308,30 @@ def load_all_transcripts():
         return global_transcripts_cache
 
 _video_meta_map_cache: dict = {}
+_video_descriptions_cache: dict = None
 _search_response_cache: dict = {}
 _SEARCH_CACHE_TTL = 900  # 15 minutes
 _SEARCH_CACHE_MAX = 250
+
+
+def _load_video_descriptions() -> dict:
+    global _video_descriptions_cache
+    if _video_descriptions_cache is not None:
+        return _video_descriptions_cache
+    import gzip, json
+    for d in (youtube_client.db_manager.writable_cache_dir, youtube_client.db_manager.bundled_cache_dir):
+        p = os.path.join(d, "video_descriptions.json.gz")
+        if os.path.exists(p):
+            try:
+                with gzip.open(p, "rt", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    _video_descriptions_cache = data
+                    return _video_descriptions_cache
+            except Exception as e:
+                logger.warning(f"Failed loading video_descriptions from {p}: {e}")
+    _video_descriptions_cache = {}
+    return _video_descriptions_cache
 
 
 def _search_cache_get(cache_key):
@@ -340,6 +361,7 @@ def _get_cached_video_meta_map(channel_name: str) -> dict:
         if key.lower() == "all"
         else [{"handle": key, "name": next((c["name"] for c in Config.SUPPORTED_CHANNELS if c["handle"].lower() == key.lower()), key)}]
     )
+    desc_map = _load_video_descriptions()
     for ch in channels_to_load:
         handle = ch["handle"]
         ch_label = ch["name"]
@@ -349,7 +371,12 @@ def _get_cached_video_meta_map(channel_name: str) -> dict:
                 for v in ch_videos:
                     vid = v.get("id")
                     if vid:
-                        meta_map[vid] = {**v, "channel_handle": handle, "channel_name": ch_label}
+                        meta_map[vid] = {
+                            **v,
+                            "description": desc_map.get(vid, ""),
+                            "channel_handle": handle,
+                            "channel_name": ch_label,
+                        }
         except Exception:
             pass
     if meta_map:
@@ -496,13 +523,16 @@ def search():
         refine_suggestions = analysis.get("refine_suggestions", [])
         ai_hint = analysis.get("ai_hint", "")
 
-        # Narrow down to matching speaker's videos first if a speaker was mentioned
+        # Narrow down to matching speaker's videos first (checking BOTH title AND YouTube description!)
         speaker_vid_ids = None
         if speaker_kws and video_meta_map:
             norm_speakers = [normalize_text(s) for s in speaker_kws if normalize_text(s)]
             matched_vids = [
                 vid for vid, meta in video_meta_map.items()
-                if any(ns in normalize_text(meta.get("title", "")) for ns in norm_speakers)
+                if any(
+                    ns in normalize_text(f"{meta.get('title', '')} {meta.get('description', '')}")
+                    for ns in norm_speakers
+                )
             ]
             if vid_filter:
                 vid_set = set(vid_filter)
@@ -544,9 +574,17 @@ def search():
             f"AI Search: '{query}' | speakers={speaker_kws} ({len(speaker_vid_ids) if speaker_vid_ids else 'all'} vids) | title_hits={len(ai_title_hits)} | phrases={clean_phrases} | hyde={len(hyde_quotes)}"
         )
 
-        # Step 2: Run fast FTS (no 421-ID IN clause on FTS5!) + Multi-Query HyDE Pinecone IN PARALLEL
+        # Step 2: Run fast FTS + Multi-Query HyDE Pinecone IN PARALLEL
+        # When user explicitly named a speaker with <= 500 matching videos (e.g. อ.ยูนุส), scope FTS & Pinecone to that speaker first!
+        effective_ai_vid_filter = (
+            speaker_vid_ids if (speaker_vid_ids and len(speaker_vid_ids) <= 500) else vid_filter
+        )
+
         def _run_ai_fts():
-            return search_sqlite_fts(clean_phrases[:8], limit=40, video_ids=vid_filter, exact_only=True)
+            res = search_sqlite_fts(clean_phrases[:8], limit=40, video_ids=effective_ai_vid_filter, exact_only=True)
+            if not res and effective_ai_vid_filter is not vid_filter:
+                res = search_sqlite_fts(clean_phrases[:8], limit=40, video_ids=vid_filter, exact_only=True)
+            return res
 
         def _run_multi_hyde_vector():
             if not (has_embed_provider and has_vec_backend):
@@ -559,7 +597,7 @@ def search():
                     return []
                 # Query Pinecone in parallel for raw query + HyDE quotes
                 with ThreadPoolExecutor(max_workers=len(embs)) as vpool:
-                    futs = [vpool.submit(search_vector, emb, 18, vid_filter) for emb in embs[:3]]
+                    futs = [vpool.submit(search_vector, emb, 18, effective_ai_vid_filter) for emb in embs[:3]]
                     all_lists = [f.result() for f in futs]
                 # Interleave raw-query hits first, then HyDE hits so generic HyDE hits never drown out exact query hits
                 merged_v = {}
@@ -605,6 +643,7 @@ def search():
             cand_map[vid] = {
                 "video_id": vid,
                 "title": th["title"],
+                "description": meta.get("description") or "",
                 "thumbnail": th["thumbnail"],
                 "channel_handle": meta.get("channel_handle"),
                 "channel_name": meta.get("channel_name"),
@@ -626,6 +665,7 @@ def search():
                     cand_map[vid] = {
                         "video_id": vid,
                         "title": meta.get("title") or None,
+                        "description": meta.get("description") or "",
                         "thumbnail": meta.get("thumbnail") or f"https://img.youtube.com/vi/{vid}/mqdefault.jpg",
                         "channel_handle": meta.get("channel_handle"),
                         "channel_name": meta.get("channel_name"),

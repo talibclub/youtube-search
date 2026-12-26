@@ -405,11 +405,13 @@ def search_video_titles(
         if vid_set is not None and vid not in vid_set:
             continue
         title = meta.get("title") or ""
-        if not title:
+        desc = meta.get("description") or ""
+        combined_meta = f"{title} {desc}".strip()
+        if not combined_meta:
             continue
-        title_raw_lower = title.lower()
-        title_clean = _clean_for_title(title)
-        title_compact = _compact(title)
+        title_raw_lower = combined_meta.lower()
+        title_clean = _clean_for_title(combined_meta)
+        title_compact = _compact(combined_meta)
         if not title_compact:
             continue
 
@@ -606,7 +608,9 @@ def rerank_candidates_ai(query: str, candidates: List[Dict[str, Any]], api_key: 
         snippets = " | ".join(snip_parts) if snip_parts else "(ค้นเจอจากชื่อคลิป/วิทยากร/สถานที่ ไม่มีจุดสคริปต์เฉพาะ)"
         matched_terms = c.get("matched_title_terms") or []
         title_note = f" | title_hits: {', '.join(matched_terms)}" if matched_terms else ""
-        summary_lines.append(f"- id: {vid} | title: {title}{title_note} | snippets: {snippets}")
+        desc_snip = (c.get("description") or "")[:140]
+        desc_note = f" | info: {desc_snip}" if desc_snip else ""
+        summary_lines.append(f"- id: {vid} | title: {title}{desc_note}{title_note} | snippets: {snippets}")
 
     prompt = f"""ผู้ใช้กำลังตามหาคลิปวิดีโอจากความทรงจำคร่าวๆ นี้:
 "{query}"
