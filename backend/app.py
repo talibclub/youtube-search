@@ -537,16 +537,17 @@ def search():
             if vid in cand_map and len(cand_map[vid].get("_kinds", ())) > 1 and vid not in seen_pool:
                 top_pool_ids.append(vid)
                 seen_pool.add(vid)
-        # 2. Strong direct video title/speaker/venue matches (up to 8 slots)
+        # 2. Strong direct video title/speaker/venue matches (only high-confidence title_score >= 55, max 5 slots
+        #    so weak single-speaker title hits never crowd out Pinecone semantic or FTS content hits!)
         title_added = 0
         for vid in title_vids:
-            if title_added >= 8 or len(top_pool_ids) >= 12:
+            if title_added >= 5 or len(top_pool_ids) >= 9:
                 break
-            if vid in cand_map and vid not in seen_pool:
+            if vid in cand_map and cand_map[vid].get("title_score", 0.0) >= 55.0 and vid not in seen_pool:
                 top_pool_ids.append(vid)
                 seen_pool.add(vid)
                 title_added += 1
-        # 3. Top Pinecone semantic hits (fill up to 14 total)
+        # 3. Top Pinecone semantic hits (reserve strong presence up to 14 total)
         for vid in vec_vids:
             if len(top_pool_ids) >= 14:
                 break
@@ -555,6 +556,13 @@ def search():
                 seen_pool.add(vid)
         # 4. Top FTS hits (fill up to 18 total)
         for vid in fts_vids:
+            if len(top_pool_ids) >= 18:
+                break
+            if vid in cand_map and vid not in seen_pool:
+                top_pool_ids.append(vid)
+                seen_pool.add(vid)
+        # 5. Any remaining title hits if pool still has room
+        for vid in title_vids:
             if len(top_pool_ids) >= 18:
                 break
             if vid in cand_map and vid not in seen_pool:
@@ -603,7 +611,7 @@ def search():
         for c in candidates:
             vid = c["video_id"]
             rr = rerank_map.get(vid)
-            c["matches"].sort(key=lambda m: m["start"])
+            # Keep matches in relevance order (most relevant timestamp FIRST, never truncated by 00:00 intro hits!)
             best_raw = max(
                 [float(m.get("score", 70.0)) for m in c["matches"]] + ([c["title_score"]] if c.get("title_matched") else []),
                 default=70.0,

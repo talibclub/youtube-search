@@ -551,13 +551,20 @@ def _search_vector_pinecone(query_embedding: List[float], limit: int = 50, video
                 params: List[Any] = []
                 for idx_h, vid, st in need_hydrate:
                     parts.append(
-                        f"SELECT {idx_h} AS h_idx, timestamp, text, speaker FROM ("
+                        f"SELECT {idx_h} AS h_idx, "
+                        "MIN(timestamp) AS timestamp, "
+                        "SUBSTR(GROUP_CONCAT(text, ' '), 1, 280) AS text, "
+                        "MAX(speaker) AS speaker FROM ("
                         "SELECT timestamp, text, speaker FROM transcripts "
-                        "WHERE video_id = ? AND start_time >= ? ORDER BY start_time ASC LIMIT 1)"
+                        "WHERE video_id = ? AND start_time >= ? ORDER BY start_time ASC LIMIT 4)"
                     )
                     params.extend([vid, max(0.0, st - 0.5)])
                 rs = client.execute(" UNION ALL ".join(parts), params)
-                hydrated = {int(row[0]): (row[1], row[2], row[3] if len(row) > 3 else None) for row in rs.rows}
+                hydrated = {
+                    int(row[0]): (row[1], row[2], row[3] if len(row) > 3 else None)
+                    for row in rs.rows
+                    if row[1] and row[2]
+                }
             except Exception as e:
                 logger.error(f"Turso hydration error for Pinecone hits: {e}")
             finally:
