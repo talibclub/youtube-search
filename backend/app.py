@@ -183,6 +183,13 @@ def get_video_transcript():
         raise ValueError("video_id parameter is required")
         
     try:
+        # Check Turso Cloud DB FIRST so newly Gemini-transcribed & repaired transcripts are always shown
+        from backend.utils.search_db import fetch_full_transcript
+        db_transcript = fetch_full_transcript(video_id)
+        if db_transcript:
+            transcript = check_and_convert_milliseconds(db_transcript)
+            return jsonify({"video_id": video_id, "transcript": transcript, "source": "database"}), 200
+
         cached_transcripts = load_all_transcripts()
         cached_transcript = cached_transcripts.get(video_id)
         if cached_transcript:
@@ -193,12 +200,6 @@ def get_video_transcript():
         if cached_transcript:
             transcript = check_and_convert_milliseconds(cached_transcript)
             return jsonify({"video_id": video_id, "transcript": transcript, "source": "document_cache"}), 200
-
-        from backend.utils.search_db import fetch_full_transcript
-        db_transcript = fetch_full_transcript(video_id)
-        if db_transcript:
-            transcript = check_and_convert_milliseconds(db_transcript)
-            return jsonify({"video_id": video_id, "transcript": transcript, "source": "database"}), 200
 
         if not allow_live_fetch:
             return jsonify({
@@ -663,19 +664,19 @@ def search():
         cross_script_terms.append(query + "ย์")
 
     # Split unspaced Thai compound queries (e.g. "หนังสือแนวทางซูฟีย์" -> ["หนังสือ", "แนวทาง", "ซูฟีย์"])
+    # IMPORTANT: NEVER add single sub-tokens as standalone OR terms (that would match 2,000+ unrelated clips on "ละหมาด"!).
+    # Only add multi-word AND combinations for short 2-3 word compounds; longer sentences rely on semantic Vector search!
     compound_tokens = split_thai_compound_query(query)
-    if mode == "smart" and len(compound_tokens) >= 2:
-        # Build spaced compound + sub-term synonyms for smart mode recall
+    is_sentence_query = len(query) >= 18 or len(compound_tokens) >= 4
+    if mode == "smart" and 2 <= len(compound_tokens) <= 3:
         spaced_phrase = " ".join(compound_tokens)
         if spaced_phrase not in cross_script_terms:
             cross_script_terms.append(spaced_phrase)
-        # Also expand distinctive sub-tokens (e.g. ซูฟีย์ -> ซูฟี, ตะเศาวุฟ; กิยาส -> เทียบเคียง)
-        generic_toks = {"หนังสือ", "แนวทาง", "เรื่อง", "หลักการ", "การ", "ความ", "ของ", "และ", "กับ", "ใน", "ที่", "เวลา"}
-        for tok in compound_tokens:
-            if tok not in generic_toks and len(tok) >= 3:
-                for syn in get_local_synonyms(tok, include_english=False)[:4]:
-                    if syn not in cross_script_terms:
-                        cross_script_terms.append(syn)
+        # Also allow 2-word AND pair of first + last token (e.g. "หนังสือ ซูฟีย์")
+        if len(compound_tokens) == 3:
+            pair_phrase = f"{compound_tokens[0]} {compound_tokens[-1]}"
+            if pair_phrase not in cross_script_terms:
+                cross_script_terms.append(pair_phrase)
 
     # If the user typed Arabic script not in our local dictionary, ask Gemini for exact Thai transliterations
     if has_arabic(query) and len(cross_script_terms) <= 2 and Config.GEMINI_API_KEY:
@@ -788,7 +789,9 @@ def search():
                     continue
                 elif source_kind == "semantic":
                     m_type = "semantic"
-                    m_score = min(80.0, float(match.get("score", 70.0)))
+                    # For sentence/topic queries in smart mode, let strong Pinecone semantic hits rank at the top!
+                    raw_sem = float(match.get("score", 75.0))
+                    m_score = min(96.0, raw_sem + 8.0) if is_sentence_query else min(85.0, raw_sem)
                 else:
                     m_type = "fuzzy"
                     m_score = 78.0
