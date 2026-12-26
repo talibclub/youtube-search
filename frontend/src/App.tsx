@@ -1453,7 +1453,7 @@ export function App() {
                   </div>
                 </div>
 
-                {/* Precision Narrow-Down Bar: Search-Within-Results + Year + Sort */}
+                {/* Precision Narrow-Down Bar: Search-Within-Results + Deep Search + Year + Sort */}
                 <div
                   style={{
                     display: "flex",
@@ -1467,10 +1467,34 @@ export function App() {
                     type="text"
                     className="text-input"
                     style={{ flex: "1 1 220px", padding: "0.45rem 0.75rem", fontSize: "0.85rem" }}
-                    placeholder="กรองแคบลงในผลลัพธ์นี้ (เช่น ชื่อซีรีส์, ชื่อวิทยากร, คำในคลิป)..."
+                    placeholder="กรองในผลลัพธ์นี้ หรือพิมพ์คำใบ้แล้วกด Enter เพื่อค้นลึกทั้ง 3,840 คลิป..."
                     value={withinQuery}
                     onChange={(e) => setWithinQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && withinQuery.trim()) {
+                        e.preventDefault();
+                        const nextQ = `${searchQuery.trim()} ${withinQuery.trim()}`.trim();
+                        setSearchQuery(nextQ);
+                        setWithinQuery("");
+                        handleSearch(undefined, nextQ, searchMode);
+                      }
+                    }}
                   />
+                  {withinQuery.trim() && (
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      style={{ padding: "0.45rem 0.85rem", fontSize: "0.82rem", whiteSpace: "nowrap" }}
+                      onClick={() => {
+                        const nextQ = `${searchQuery.trim()} ${withinQuery.trim()}`.trim();
+                        setSearchQuery(nextQ);
+                        setWithinQuery("");
+                        handleSearch(undefined, nextQ, searchMode);
+                      }}
+                    >
+                      ค้นลึกทั้งคลัง + "{withinQuery.trim()}"
+                    </button>
+                  )}
                   {availableYears.length > 1 && (
                     <select
                       className="text-input"
