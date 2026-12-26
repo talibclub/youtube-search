@@ -805,7 +805,11 @@ def search():
                     "matches": c["matches"][:8],
                 })
             else:
-                # Keep unverified high-confidence title/FTS/Pinecone hits below AI-verified ones instead of discarding all
+                # Drop unverified weak speaker-only title hits (0 transcript hits & title_score < 55)
+                # so unrelated clips like "คุตบะฮ์นิกะห์ | อ.ยูนุส" never pollute topic searches!
+                if not has_transcript_hits and c.get("title_score", 0.0) < 55.0:
+                    continue
+                # Keep unverified high-confidence title/FTS/Pinecone hits below AI-verified ones
                 score = min(78.0, best_raw * 0.85)
                 secondary_results.append({
                     "video_id": vid,
