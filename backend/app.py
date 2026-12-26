@@ -692,20 +692,39 @@ def search():
     elif query.endswith("ี") and not query.endswith("ีย์") and len(query) >= 3 and (query + "ย์") not in cross_script_terms:
         cross_script_terms.append(query + "ย์")
 
-    # Split unspaced Thai compound queries (e.g. "หนังสือแนวทางซูฟีย์" -> ["หนังสือ", "แนวทาง", "ซูฟีย์"])
-    # IMPORTANT: NEVER add single sub-tokens as standalone OR terms (that would match 2,000+ unrelated clips on "ละหมาด"!).
-    # Only add multi-word AND combinations for short 2-3 word compounds; longer sentences rely on semantic Vector search!
+    # Split unspaced Thai compound queries (e.g. "หนังสือในการทำความเข้าใจต่อแนวทางซูฟีย์")
+    # Build clean 2-word AND pairs using distinctive topic tokens so FTS5 requires the actual topic
+    # (e.g. "หนังสือ" AND "ซูฟีย์"), NEVER a single generic word alone!
     compound_tokens = split_thai_compound_query(query)
     is_sentence_query = len(query) >= 18 or len(compound_tokens) >= 4
-    if mode == "smart" and 2 <= len(compound_tokens) <= 3:
-        spaced_phrase = " ".join(compound_tokens)
-        if spaced_phrase not in cross_script_terms:
-            cross_script_terms.append(spaced_phrase)
-        # Also allow 2-word AND pair of first + last token (e.g. "หนังสือ ซูฟีย์")
-        if len(compound_tokens) == 3:
-            pair_phrase = f"{compound_tokens[0]} {compound_tokens[-1]}"
-            if pair_phrase not in cross_script_terms:
-                cross_script_terms.append(pair_phrase)
+    generic_filler = {
+        "หนังสือ", "ตำรา", "แนวทาง", "เรื่อง", "หลักการ", "การ", "ความ", "ของ", "และ",
+        "กับ", "ใน", "ที่", "เวลา", "ต่อ", "เพื่อ", "ให้", "ได้", "เป็น", "มี", "จะ",
+    }
+    distinctive_tokens = [
+        t for t in compound_tokens
+        if t not in generic_filler
+        and not any(t.startswith(p) for p in ("ในการ", "เพื่อ", "เกี่ยว", "ทำไม", "อย่าง"))
+        and len(t) >= 3
+    ]
+    if mode == "smart" and len(compound_tokens) >= 2:
+        if len(compound_tokens) <= 3:
+            spaced_phrase = " ".join(compound_tokens)
+            if spaced_phrase not in cross_script_terms:
+                cross_script_terms.append(spaced_phrase)
+        # Pair a context word (e.g. หนังสือ/แนวทาง) with the distinctive topic (e.g. ซูฟีย์) as an AND phrase
+        if distinctive_tokens:
+            main_topic = distinctive_tokens[-1]
+            for anchor in compound_tokens:
+                if anchor != main_topic and anchor in ("หนังสือ", "ตำรา", "แนวทาง", "หลักการ", "ประวัติศาสตร์", "เวลาละหมาด", "ละหมาด"):
+                    pair = f"{anchor} {main_topic}"
+                    if pair not in cross_script_terms:
+                        cross_script_terms.append(pair)
+                    break
+            if len(distinctive_tokens) >= 2:
+                pair2 = f"{distinctive_tokens[0]} {distinctive_tokens[-1]}"
+                if pair2 not in cross_script_terms:
+                    cross_script_terms.append(pair2)
 
     # If the user typed Arabic script not in our local dictionary, ask Gemini for exact Thai transliterations
     if has_arabic(query) and len(cross_script_terms) <= 2 and Config.GEMINI_API_KEY:
@@ -764,6 +783,7 @@ def search():
         return _re_sc.sub(r"[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]", "", normalize_text(s)).strip()
     loose_query_tokens = [t for t in _strip_thai_marks(query).split() if len(t) >= 4]
     compound_norm_tokens = [normalize_text(t) for t in compound_tokens if len(normalize_text(t)) >= 2]
+    distinctive_norm_tokens = [normalize_text(t) for t in distinctive_tokens if len(normalize_text(t)) >= 2]
 
     def classify_and_add(source_results, source_kind):
         for item in source_results:
@@ -801,7 +821,11 @@ def search():
                     m_type = "partial"
                     m_score = 94.0
                     merged[vid]["norm_hits"] += 1
-                elif len(compound_norm_tokens) >= 2 and sum(1 for ct in compound_norm_tokens if ct in seg_norm) >= 2:
+                elif (
+                    len(compound_norm_tokens) >= 2
+                    and sum(1 for ct in compound_norm_tokens if ct in seg_norm) >= 2
+                    and (not distinctive_norm_tokens or any(dt in seg_norm for dt in distinctive_norm_tokens))
+                ):
                     m_type = "partial"
                     m_score = 96.0
                     merged[vid]["norm_hits"] += 1
