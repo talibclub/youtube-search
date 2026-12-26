@@ -568,17 +568,30 @@ def search():
 
         candidates = [cand_map[vid] for vid in top_pool_ids]
 
-        # Step 3: Fetch ±30s surrounding context for top candidates that have transcript matches
+        # Sort each candidate's matches by relevance to query/resolved terms BEFORE fetching context & reranking
+        # (prevents generic 00:00 intro hits from hiding the exact 12:30 passage from Gemini!)
+        key_check_terms = [
+            normalize_text(t) for t in (resolved_terms + clean_phrases)
+            if len(normalize_text(t)) >= 3
+        ][:12]
+        for c in candidates:
+            if c.get("matches"):
+                def _match_rank(m):
+                    m_norm = normalize_text(m.get("text", ""))
+                    term_hits = sum(1 for kt in key_check_terms if kt in m_norm)
+                    return (term_hits, float(m.get("score", 70.0)))
+                c["matches"].sort(key=_match_rank, reverse=True)
+
+        # Step 3: Fetch ±35s surrounding context for top 2 matches of top 12 candidates
         context_map = {}
         try:
             from backend.utils.search_db import fetch_batch_surrounding_context
-            ctx_items = [
-                {"video_id": c["video_id"], "start": c["matches"][0]["start"], "text": c["matches"][0].get("text", "")}
-                for c in candidates[:12]
-                if c.get("matches")
-            ]
+            ctx_items = []
+            for c in candidates[:12]:
+                for m in (c.get("matches") or [])[:2]:
+                    ctx_items.append({"video_id": c["video_id"], "start": m["start"], "text": m.get("text", "")})
             if ctx_items:
-                context_map = fetch_batch_surrounding_context(ctx_items, window_seconds=30)
+                context_map = fetch_batch_surrounding_context(ctx_items, window_seconds=35)
         except Exception as ce:
             logger.warning(f"AI mode context fetch skipped: {ce}")
 

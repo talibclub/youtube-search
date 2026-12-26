@@ -594,9 +594,9 @@ def rerank_candidates_ai(query: str, candidates: List[Dict[str, Any]], api_key: 
         vid = c["video_id"]
         title = c.get("title") or vid
         snip_parts = []
-        for m in c.get("matches", [])[:2]:
+        for m in c.get("matches", [])[:3]:
             ctx_txt = (context_map or {}).get((vid, m.get("start"))) or m.get("text", "")
-            snip_parts.append(f"[{m.get('timestamp', '')}] {ctx_txt[:320]}")
+            snip_parts.append(f"[{m.get('timestamp', '')}] {ctx_txt[:360]}")
         snippets = " | ".join(snip_parts) if snip_parts else "(ค้นเจอจากชื่อคลิป/วิทยากร/สถานที่ ไม่มีจุดสคริปต์เฉพาะ)"
         matched_terms = c.get("matched_title_terms") or []
         title_note = f" | title_hits: {', '.join(matched_terms)}" if matched_terms else ""
