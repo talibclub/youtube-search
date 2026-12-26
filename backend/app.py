@@ -206,6 +206,7 @@ def get_channel_videos():
         except (TypeError, ValueError):
             limit = 5000
 
+        desc_map = _load_video_descriptions()
         if channel_name.lower() == "all":
             combined = []
             seen_ids = set()
@@ -219,14 +220,22 @@ def get_channel_videos():
                             vid = v.get("id")
                             if vid and vid not in seen_ids:
                                 seen_ids.add(vid)
-                                combined.append({**v, "channel_handle": handle, "channel_name": ch_label})
+                                combined.append({
+                                    **v,
+                                    "description": desc_map.get(vid, ""),
+                                    "channel_handle": handle,
+                                    "channel_name": ch_label,
+                                })
                 except Exception as ce:
                     logger.warning(f"Failed to fetch channel {handle}: {ce}")
             return jsonify({"videos": combined, "channels": Config.SUPPORTED_CHANNELS}), 200
 
         ch_label = next((c["name"] for c in Config.SUPPORTED_CHANNELS if c["handle"].lower() == channel_name.lower()), channel_name)
         videos = youtube_client.fetch_channel_videos(channel_name, limit=limit)
-        tagged = [{**v, "channel_handle": channel_name, "channel_name": ch_label} for v in (videos or [])]
+        tagged = [
+            {**v, "description": desc_map.get(v.get("id"), ""), "channel_handle": channel_name, "channel_name": ch_label}
+            for v in (videos or [])
+        ]
         return jsonify({"videos": tagged, "channels": Config.SUPPORTED_CHANNELS}), 200
     except Exception as e:
         logger.error(f"Error fetching channel videos for {channel_name}: {str(e)}")

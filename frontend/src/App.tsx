@@ -7,6 +7,7 @@ interface Video {
   title: string;
   published_at: string;
   thumbnail: string;
+  description?: string;
 }
 
 interface Playlist {
@@ -110,9 +111,12 @@ const CHANNEL_OPTIONS = [
 const SPEAKER_QUICK_FILTERS = [
   { key: "อามีน", label: "อ.อามีน ลอนา" },
   { key: "ชารีฟ", label: "อ.ชารีฟ วงศ์เสงี่ยม" },
-  { key: "ฟารีด", label: "อ.ฟารีด เฟ็นดี้" },
-  { key: "ยูนุส", label: "อ.ยูนุส" },
-  { key: "อารัช", label: "อ.อารัช" },
+  { key: "ยูนุส", label: "อ.ยูนุส แสงไพจิตร์" },
+  { key: "วาริ", label: "อ.อับดุลวาริซ พงศ์เพ็ญชัย" },
+  { key: "อารีฟีน", label: "อ.อารีฟีน อะบู มุญาฮิด" },
+  { key: "อารัช", label: "อ.อารัช แซ่ลิ่ม" },
+  { key: "อิลยาส", label: "อ.อิลยาส เลิศสุขศักดา" },
+  { key: "รอมซี", label: "อ.รอมซี" },
 ];
 
 const getErrorMessage = (error: any, fallback: string): string => {
@@ -263,13 +267,14 @@ export function App() {
     }
     setSelectedSpeaker(speakerKey);
     const matchedIds = videos
-      .filter((v) => (v.title || "").toLowerCase().includes(speakerKey.toLowerCase()))
+      .filter((v) => `${v.title || ""} ${v.description || ""}`.toLowerCase().includes(speakerKey.toLowerCase()))
       .map((v) => v.id);
     if (matchedIds.length > 0) {
       setSelectedVideoIds(matchedIds);
-      addToast(`กรองเฉพาะคลิปที่มีชื่อ "${speakerKey}" (${matchedIds.length} คลิป)`);
+      const spLabel = SPEAKER_QUICK_FILTERS.find((s) => s.key === speakerKey)?.label || speakerKey;
+      addToast(`กรองเฉพาะคลิปของ ${spLabel} (${matchedIds.length} คลิป)`);
     } else {
-      addToast(`ไม่พบคลิปที่มี "${speakerKey}" ในชื่อคลิป`, "error");
+      addToast(`ไม่พบคลิปของวิทยากรนี้ในช่องที่เลือก`, "error");
     }
   };
 
