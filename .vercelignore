@@ -15,6 +15,8 @@ venv/
 # Backend runtime cache & logs (generated at runtime, not needed in bundle)
 backend/cache/*
 !backend/cache/channel_videos/
+!backend/cache/channel_playlists/
+!backend/cache/video_descriptions.json.gz
 backend/logs/
 
 # Frontend build artifacts (served separately, not part of Python Lambda)
