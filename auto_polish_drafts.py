@@ -24,8 +24,11 @@ from backend.utils.search_db import (
 from backend.utils.book_formatter import format_full_book_draft
 
 
-def process_one_video(vid: str, title: str):
-    """Fetch transcript, polish + QA verify with Gemini, and save to Turso book_drafts."""
+LOCAL_DRAFTS_DIR = os.path.join("backend", "cache", "local_book_drafts")
+
+
+def process_one_video(vid: str, title: str, local_only: bool = False):
+    """Fetch transcript, polish + QA verify with Gemini, and save to local cache or Turso book_drafts."""
     t0 = time.time()
     try:
         transcript = fetch_full_transcript(vid)
@@ -50,6 +53,16 @@ def process_one_video(vid: str, title: str):
         if not draft or len(draft.strip()) < 80:
             return (vid, "failed", "empty LLM output", time.time() - t0)
 
+        if local_only:
+            os.makedirs(LOCAL_DRAFTS_DIR, exist_ok=True)
+            with open(os.path.join(LOCAL_DRAFTS_DIR, f"{vid}.json"), "w", encoding="utf-8") as lf:
+                json.dump(
+                    {"video_id": vid, "title": title, "style": "book", "status": "draft", "draft_text": draft.strip()},
+                    lf,
+                    ensure_ascii=False,
+                )
+            return (vid, "ok", f"{len(draft)} chars [Local-only]", time.time() - t0)
+
         # Mark as 'draft' (AI polished & QA-checked, ready for optional human spot-check)
         saved = save_book_draft(vid, title, draft.strip(), style="book", status="draft")
         if saved:
@@ -66,6 +79,8 @@ def main():
     parser.add_argument("--workers", type=int, default=2, help="Number of parallel video workers (default: 2)")
     parser.add_argument("--reverse", action="store_true", help="Polish oldest videos first so 2 machines never collide")
     parser.add_argument("--only-bar5-done", action="store_true", help="Only polish videos already marked 'done' in retranscribe_audit (Bar 5 pipeline)")
+    parser.add_argument("--local-only", action="store_true", help="Save v2 book drafts locally in backend/cache/local_book_drafts/ (0 Turso writes)")
+    parser.add_argument("--v2-fresh", action="store_true", help="Re-polish ALL videos from scratch (ignoring pre-2026-12-26 Whisper drafts)")
     args = parser.parse_args()
 
     print(f"[auto_polish] Checking channel {args.channel} (workers={args.workers})...")
@@ -87,7 +102,12 @@ def main():
             print("[auto_polish] No transcribed videos found in DB.")
             return
 
-    polished_ids = get_polished_draft_ids()
+    if args.v2_fresh:
+        polished_ids = set(stats.get("book_draft_ids") or [])
+    else:
+        polished_ids = get_polished_draft_ids()
+    if args.local_only and os.path.isdir(LOCAL_DRAFTS_DIR):
+        polished_ids |= {os.path.splitext(fn)[0] for fn in os.listdir(LOCAL_DRAFTS_DIR) if fn.endswith(".json")}
     transcribed_set = set(transcribed_ids)
 
     # Prioritize newest channel videos first
@@ -114,7 +134,7 @@ def main():
 
     with ThreadPoolExecutor(max_workers=max(1, min(args.workers, 6))) as pool:
         future_map = {
-            pool.submit(process_one_video, vid, title_map.get(vid, vid)): vid
+            pool.submit(process_one_video, vid, title_map.get(vid, vid), args.local_only): vid
             for vid in targets
         }
         completed = 0

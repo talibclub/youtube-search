@@ -459,6 +459,7 @@ def main():
     parser.add_argument("--only-bar5-done", action="store_true", help="Only QA videos already marked 'done' in retranscribe_audit (Bar 5 pipeline)")
     parser.add_argument("--sync-clean-and-dict", action="store_true", help="Mark 591 clean videos + fix 72k exact spelling typos via local backup index first")
     parser.add_argument("--local-only", action="store_true", help="Save repaired lines locally in backend/cache/local_repaired/ (0 Turso writes)")
+    parser.add_argument("--recheck-before", type=str, default="", help="Only re-check videos in repaired_videos older than this timestamp (e.g. '2026-12-24 00:00:00')")
     args = parser.parse_args()
 
     db = TursoHTTP()
@@ -474,6 +475,11 @@ def main():
 
     if args.video_id:
         todo_vids = [args.video_id]
+    elif args.recheck_before:
+        old_vids = [r[0]["value"] for r in db.exec([("SELECT video_id FROM repaired_videos WHERE repaired_at < ?", [args.recheck_before])])[0]["response"]["result"]["rows"]]
+        local_done = {os.path.splitext(fn)[0] for fn in os.listdir(LOCAL_REPAIR_DIR) if fn.endswith(".json")} if os.path.isdir(LOCAL_REPAIR_DIR) else set()
+        todo_vids = [v for v in old_vids if v not in local_done][: args.limit]
+        print(f"Rechecking pre-{args.recheck_before} videos [LOCAL-ONLY]: Total={len(old_vids)} | Already local={len(local_done)} | Queued={len(todo_vids)} (workers={args.workers})")
     else:
         done_rep = {r[0]["value"] for r in db.exec(["SELECT video_id FROM repaired_videos"])[0]["response"]["result"]["rows"]}
         if args.local_only and os.path.isdir(LOCAL_REPAIR_DIR):

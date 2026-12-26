@@ -372,10 +372,16 @@ def main():
     parser.add_argument("--reverse", action="store_true", help="Process oldest videos first")
     parser.add_argument("--video-id", type=str, default="", help="Transcribe a single video_id")
     parser.add_argument("--local-only", action="store_true", help="Save transcripts locally only (0 Turso writes)")
+    parser.add_argument("--channel-cache", type=str, default="", help="Optional path to channel_videos_*.json.gz for another channel")
     args = parser.parse_args()
 
     db = TursoHTTP()
-    all_vids = load_channel_videos()
+    if args.channel_cache:
+        import gzip
+        with gzip.open(args.channel_cache, "rt", encoding="utf-8") as cf:
+            all_vids = [(v["id"], v.get("title", v["id"])) for v in json.load(cf) if v.get("id")]
+    else:
+        all_vids = load_channel_videos()
     title_map = dict(all_vids)
     dur_cache = load_duration_cache()
 
