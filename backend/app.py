@@ -307,6 +307,7 @@ def search():
         expand_query_ai,
         analyze_vague_query_ai,
         search_video_titles,
+        split_thai_compound_query,
         recommend_search_mode,
         rerank_candidates_ai,
     )
@@ -419,8 +420,7 @@ def search():
 
         # Step 2: Run fast FTS (no 421-ID IN clause on FTS5!) + Multi-Query HyDE Pinecone IN PARALLEL
         def _run_ai_fts():
-            # Use exact phrase matching (no slow wildcard* OR scans) and never pass large speaker_vid_ids into FTS5
-            return search_sqlite_fts(clean_phrases[:6], limit=20, video_ids=vid_filter, exact_only=True)
+            return search_sqlite_fts(clean_phrases[:8], limit=40, video_ids=vid_filter, exact_only=True)
 
         def _run_multi_hyde_vector():
             if not (has_embed_provider and has_vec_backend):
@@ -431,14 +431,14 @@ def search():
                 embs = generate_query_embeddings_batch(vec_texts)
                 if not embs:
                     return []
-                # Query Pinecone in parallel for raw query + HyDE quote (2 angles = fast & high recall)
+                # Query Pinecone in parallel for raw query + HyDE quotes
                 with ThreadPoolExecutor(max_workers=len(embs)) as vpool:
-                    futs = [vpool.submit(search_vector, emb, 10, vid_filter) for emb in embs[:2]]
+                    futs = [vpool.submit(search_vector, emb, 18, vid_filter) for emb in embs[:3]]
                     all_lists = [f.result() for f in futs]
                 # Interleave raw-query hits first, then HyDE hits so generic HyDE hits never drown out exact query hits
                 merged_v = {}
                 ordered_ids = []
-                for rank in range(10):
+                for rank in range(18):
                     for lst in all_lists:
                         if rank < len(lst):
                             item = lst[rank]
@@ -656,6 +656,27 @@ def search():
 
     # Cross-script Thai <-> Arabic exact equivalents (without noisy English auto-CC)
     cross_script_terms = get_local_synonyms(query, include_english=False)
+    # Include Thai trailing -ี <-> -ีย์ spelling variant (e.g. ซูฟี <-> ซูฟีย์)
+    if query.endswith("ีย์") and len(query) >= 4 and query[:-2] not in cross_script_terms:
+        cross_script_terms.append(query[:-2])
+    elif query.endswith("ี") and not query.endswith("ีย์") and len(query) >= 3 and (query + "ย์") not in cross_script_terms:
+        cross_script_terms.append(query + "ย์")
+
+    # Split unspaced Thai compound queries (e.g. "หนังสือแนวทางซูฟีย์" -> ["หนังสือ", "แนวทาง", "ซูฟีย์"])
+    compound_tokens = split_thai_compound_query(query)
+    if mode == "smart" and len(compound_tokens) >= 2:
+        # Build spaced compound + sub-term synonyms for smart mode recall
+        spaced_phrase = " ".join(compound_tokens)
+        if spaced_phrase not in cross_script_terms:
+            cross_script_terms.append(spaced_phrase)
+        # Also expand distinctive sub-tokens (e.g. ซูฟีย์ -> ซูฟี, ตะเศาวุฟ; กิยาส -> เทียบเคียง)
+        generic_toks = {"หนังสือ", "แนวทาง", "เรื่อง", "หลักการ", "การ", "ความ", "ของ", "และ", "กับ", "ใน", "ที่", "เวลา"}
+        for tok in compound_tokens:
+            if tok not in generic_toks and len(tok) >= 3:
+                for syn in get_local_synonyms(tok, include_english=False)[:4]:
+                    if syn not in cross_script_terms:
+                        cross_script_terms.append(syn)
+
     # If the user typed Arabic script not in our local dictionary, ask Gemini for exact Thai transliterations
     if has_arabic(query) and len(cross_script_terms) <= 2 and Config.GEMINI_API_KEY:
         ai_cross = expand_query_ai(query, Config.GEMINI_API_KEY)
@@ -678,7 +699,7 @@ def search():
     has_vec_backend = bool((os.environ.get("PINECONE_HOST") and os.environ.get("PINECONE_API_KEY")) or (os.environ.get("TURSO_DATABASE_URL") and "turso.io" in os.environ.get("TURSO_DATABASE_URL", "")))
 
     def _run_primary_fts():
-        # GROUP BY video_id finds ALL matching videos across the entire 3,459-video channel in 1 fast query!
+        # GROUP BY video_id finds ALL matching videos across the entire channel in 1 fast query!
         res = search_sqlite_fts_grouped(cross_script_terms, video_ids=vid_filter, exact_only=True)
         if not res:
             res = search_sqlite_fts_grouped(cross_script_terms, video_ids=vid_filter, exact_only=False)
@@ -689,7 +710,7 @@ def search():
             from backend.utils.youtube import generate_query_embedding
             q_emb = generate_query_embedding(query)
             if q_emb:
-                return search_vector(q_emb, limit=15, video_ids=vid_filter)
+                return search_vector(q_emb, limit=35, video_ids=vid_filter)
         except Exception as ve:
             logger.error(f"Vector search failed: {ve}")
         return []
@@ -712,6 +733,7 @@ def search():
     def _strip_thai_marks(s: str) -> str:
         return _re_sc.sub(r"[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]", "", normalize_text(s)).strip()
     loose_query_tokens = [t for t in _strip_thai_marks(query).split() if len(t) >= 4]
+    compound_norm_tokens = [normalize_text(t) for t in compound_tokens if len(normalize_text(t)) >= 2]
 
     def classify_and_add(source_results, source_kind):
         for item in source_results:
@@ -748,6 +770,10 @@ def search():
                 elif norm_query and norm_query in seg_norm:
                     m_type = "partial"
                     m_score = 94.0
+                    merged[vid]["norm_hits"] += 1
+                elif len(compound_norm_tokens) >= 2 and sum(1 for ct in compound_norm_tokens if ct in seg_norm) >= 2:
+                    m_type = "partial"
+                    m_score = 96.0
                     merged[vid]["norm_hits"] += 1
                 elif any(en in seg_norm for en in exact_norms):
                     m_type = "partial"

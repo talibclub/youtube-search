@@ -114,57 +114,10 @@ def search_sqlite_fts(query: Any, limit: int = 50, video_ids: List[str] = None, 
     else:
         queries = list(query)
 
-    import re as _re
-    from backend.utils.search import normalize_text
-
-    def _fts_norm(s: str) -> str:
-        # Match Turso `norm_text` column (strips Thai upper/lower vowels & tone marks so ดุบยาน == ดูบยาน == ดุ๊บยาน!)
-        s2 = normalize_text(s)
-        s2 = _re.sub(r"[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]", "", s2)
-        return _re.sub(r"\s+", " ", s2).strip().lower()
-
-    clauses = []
-
-    for q in queries:
-        clean_q = q.replace('"', '').replace("'", "").strip()
-        raw_terms = [term for term in clean_q.split() if term]
-        if not raw_terms:
-            continue
-
-        # Normalize each term to match `norm_text` indexed by trigram FTS5
-        normalized_terms = [_fts_norm(term) for term in raw_terms]
-        normalized_terms = [term for term in normalized_terms if term]
-        if not normalized_terms:
-            normalized_terms = raw_terms
-
-        full_phrase = _fts_norm(clean_q)
-        tri_terms = [t for t in normalized_terms if len(t) >= 3]
-
-        if exact_only:
-            if len(normalized_terms) > 1 and len(full_phrase) >= 3:
-                # Contiguous phrase works in trigram even when a token is <3 chars (e.g. "22 เล่ม" -> "22 เลม")
-                if len(tri_terms) == len(normalized_terms):
-                    clauses.append(f'("{full_phrase}" OR (' + " AND ".join(f'"{t}"' for t in tri_terms) + "))")
-                else:
-                    clauses.append(f'"{full_phrase}"')
-            elif tri_terms:
-                clauses.append(f'"{tri_terms[0]}"')
-            elif full_phrase:
-                clauses.append(f'"{full_phrase}"')
-        else:
-            if len(tri_terms) == len(normalized_terms) and len(tri_terms) > 1:
-                clauses.append("(" + " AND ".join(f'"{term}"' for term in tri_terms) + ")")
-            elif len(full_phrase) >= 3:
-                clauses.append(f'"{full_phrase}"')
-            elif tri_terms:
-                clauses.append(f'"{tri_terms[0]}"')
-            
-    if not clauses:
+    fts_query = _build_fts_trigram_query(queries, exact_only=exact_only)
+    if not fts_query:
         client.close()
         return []
-        
-    # OR between different synonyms/expanded query phrases
-    fts_query = " OR ".join(clauses)
     
     video_filter = ""
     params = [fts_query]
@@ -280,49 +233,87 @@ def _build_fts_trigram_query(queries: List[str], exact_only: bool = False) -> st
     import re as _re
     from backend.utils.search import normalize_text
 
-    def _fts_norm(s: str) -> str:
+    def _legacy_fts_norm(s: str) -> str:
         s2 = normalize_text(s)
         s2 = _re.sub(r"[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]", "", s2)
         return _re.sub(r"\s+", " ", s2).strip().lower()
 
+    def _gemini_fts_norm(s: str) -> str:
+        # Matches `retranscribe_gemini_audio.py`'s `normalize_thai` (preserves ซ, ศ, ษ, ธ, ถ, ฎ, ฏ, ญ, ภ!)
+        s2 = _re.sub(r"[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]", "", s or "")
+        s2 = _re.sub(r"[^\u0E00-\u0E7Fa-zA-Z0-9\u0600-\u06FF\s]", "", s2)
+        return _re.sub(r"\s+", " ", s2).strip().lower()
+
+    def _term_fts_expr(t: str) -> str:
+        if len(t) >= 3:
+            return f'"{t}"'
+        if len(t) == 2:
+            # 2-char stripped Thai words (e.g. ซูฟี -> ซฟ, นบี -> นบ) need space-padded 3-char trigrams
+            return f'(" {t}" OR "{t} ")'
+        return ""
+
+    # Expand Thai trailing -ี <-> -ีย์ variants (e.g. ซูฟี <-> ซูฟีย์, ซะละฟี <-> ซะละฟีย์)
+    expanded_queries = []
+    seen_eq = set()
+    for q in queries:
+        cq = (q or "").replace('"', '').replace("'", "").strip()
+        if not cq:
+            continue
+        for cand in [cq]:
+            if cand not in seen_eq:
+                seen_eq.add(cand)
+                expanded_queries.append(cand)
+        if cq.endswith("ีย์") and len(cq) >= 4:
+            alt = cq[:-2]  # ซูฟีย์ -> ซูฟี
+            if alt not in seen_eq:
+                seen_eq.add(alt)
+                expanded_queries.append(alt)
+        elif cq.endswith("ี") and not cq.endswith("ีย์") and len(cq) >= 3:
+            alt = cq + "ย์"  # ซูฟี -> ซูฟีย์
+            if alt not in seen_eq:
+                seen_eq.add(alt)
+                expanded_queries.append(alt)
+
     clauses = []
     seen_clauses = set()
-    # Avoid 3-char stripped Thai synonym tokens (e.g. รบา inside รัฐบาล) when longer synonym terms exist
-    has_long_term = any(len(_fts_norm(q)) >= 4 for q in queries)
-    for q in queries:
-        clean_q = q.replace('"', '').replace("'", "").strip()
-        raw_terms = [term for term in clean_q.split() if term]
+
+    for q in expanded_queries:
+        raw_terms = [term for term in q.split() if term]
         if not raw_terms:
             continue
-        normalized_terms = [_fts_norm(term) for term in raw_terms]
-        normalized_terms = [term for term in normalized_terms if term] or raw_terms
-        full_phrase = _fts_norm(clean_q)
-        if has_long_term and len(raw_terms) == 1 and len(full_phrase) <= 3 and len(queries) > 1:
-            continue
-        tri_terms = [t for t in normalized_terms if len(t) >= 3]
 
-        clause = ""
-        if exact_only:
-            if len(normalized_terms) > 1 and len(full_phrase) >= 3:
-                if len(tri_terms) == len(normalized_terms):
-                    clause = f'("{full_phrase}" OR (' + " AND ".join(f'"{t}"' for t in tri_terms) + "))"
-                else:
+        # Build FTS clauses for BOTH Gemini norm_text (original consonants) and legacy norm_text
+        for norm_fn in (_gemini_fts_norm, _legacy_fts_norm):
+            normalized_terms = [norm_fn(term) for term in raw_terms]
+            normalized_terms = [term for term in normalized_terms if term]
+            if not normalized_terms:
+                continue
+            full_phrase = norm_fn(q)
+            term_exprs = [_term_fts_expr(t) for t in normalized_terms]
+            valid_exprs = [e for e in term_exprs if e]
+
+            clause = ""
+            if exact_only:
+                if len(normalized_terms) > 1 and len(full_phrase) >= 3:
+                    if len(valid_exprs) == len(normalized_terms):
+                        clause = f'("{full_phrase}" OR (' + " AND ".join(valid_exprs) + "))"
+                    else:
+                        clause = f'"{full_phrase}"'
+                elif len(valid_exprs) == 1:
+                    clause = valid_exprs[0]
+                elif len(full_phrase) >= 3:
                     clause = f'"{full_phrase}"'
-            elif tri_terms:
-                clause = f'"{tri_terms[0]}"'
-            elif full_phrase:
-                clause = f'"{full_phrase}"'
-        else:
-            if len(tri_terms) == len(normalized_terms) and len(tri_terms) > 1:
-                clause = "(" + " AND ".join(f'"{term}"' for term in tri_terms) + ")"
-            elif len(full_phrase) >= 3:
-                clause = f'"{full_phrase}"'
-            elif tri_terms:
-                clause = f'"{tri_terms[0]}"'
+            else:
+                if len(valid_exprs) == len(normalized_terms) and len(valid_exprs) > 1:
+                    clause = "(" + " AND ".join(valid_exprs) + ")"
+                elif len(full_phrase) >= 3:
+                    clause = f'"{full_phrase}"'
+                elif len(valid_exprs) == 1:
+                    clause = valid_exprs[0]
 
-        if clause and clause not in seen_clauses:
-            seen_clauses.add(clause)
-            clauses.append(clause)
+            if clause and clause not in seen_clauses:
+                seen_clauses.add(clause)
+                clauses.append(clause)
 
     return " OR ".join(clauses)
 
