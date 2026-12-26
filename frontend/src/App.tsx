@@ -143,6 +143,10 @@ export function App() {
   const [searchMode, setSearchMode] = useState<"exact" | "smart" | "ai">("exact");
   const [aiHint, setAiHint] = useState<string | null>(null);
   const [expandedTerms, setExpandedTerms] = useState<string[]>([]);
+  const [refineSuggestions, setRefineSuggestions] = useState<string[]>([]);
+  const [relatedPlaylists, setRelatedPlaylists] = useState<
+    { id: string; title: string; match_count: number; video_ids: string[] }[]
+  >([]);
   const [suggestedMode, setSuggestedMode] = useState<"exact" | "smart" | "ai" | null>(null);
   const [suggestedReason, setSuggestedReason] = useState<string | null>(null);
   const [hasSearched, setHasSearched] = useState<boolean>(false);
@@ -395,7 +399,8 @@ export function App() {
     e?: React.FormEvent,
     customQuery?: string,
     customMode?: "exact" | "smart" | "ai",
-    customChannel?: string
+    customChannel?: string,
+    customVideoIds?: string[]
   ) => {
     if (e) e.preventDefault();
     const queryToUse = (customQuery !== undefined ? customQuery : searchQuery).trim();
@@ -418,22 +423,26 @@ export function App() {
     setError(null);
     setAiHint(null);
     setExpandedTerms([]);
+    setRefineSuggestions([]);
+    setRelatedPlaylists([]);
     setSearchPage(1);
     setHasMoreResults(false);
     setTotalSearchVideos(0);
 
+    const activeVideoIds = customVideoIds !== undefined ? customVideoIds : selectedVideoIds;
     const isSearchAll =
-      customChannel !== undefined ||
-      videos.length === 0 ||
-      selectedVideoIds.length === 0 ||
-      selectedVideoIds.length === videos.length;
+      customVideoIds === undefined &&
+      (customChannel !== undefined ||
+        videos.length === 0 ||
+        activeVideoIds.length === 0 ||
+        activeVideoIds.length === videos.length);
 
     try {
       const response = await fetch(`${API_BASE}/api/search`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          video_ids: isSearchAll ? [] : selectedVideoIds,
+          video_ids: isSearchAll ? [] : activeVideoIds,
           query: queryToUse,
           mode: modeToUse,
           channel_name: channelToUse,
@@ -459,6 +468,8 @@ export function App() {
       setSearchPage(1);
       setAiHint(data.ai_hint || null);
       setExpandedTerms(Array.isArray(data.expanded_queries) ? data.expanded_queries : []);
+      setRefineSuggestions(Array.isArray(data.refine_suggestions) ? data.refine_suggestions : []);
+      setRelatedPlaylists(Array.isArray(data.related_playlists) ? data.related_playlists : []);
       setSuggestedMode(data.suggested_mode || null);
       setSuggestedReason(data.suggested_reason || null);
 
@@ -1029,6 +1040,14 @@ export function App() {
             </div>
 
             {/* Quick topic suggestions (shown before searching to keep results clean) */}
+            {!hasSearched && searchMode === "ai" && (
+              <div className="chips-row chips-row-compact" style={{ opacity: 0.9 }}>
+                <span className="chips-label">
+                  💡 ยิ่งใส่เบาะแสยิ่งแม่น: ระบุ <strong>วิทยากร</strong> · <strong>สถานที่/ซีรีส์</strong> ·{" "}
+                  <strong>ชื่อคนหรือเหตุการณ์ในคลิป</strong>
+                </span>
+              </div>
+            )}
             {!hasSearched && (
               <div className="chips-row chips-row-compact">
                 <span className="chips-label">ยอดนิยม:</span>
@@ -1289,6 +1308,46 @@ export function App() {
                     คำที่ AI ใช้ค้นหา: {expandedTerms.slice(0, 8).join(" · ")}
                   </div>
                 )}
+                {refineSuggestions.length > 0 && (
+                  <div className="chips-row" style={{ marginTop: "0.6rem" }}>
+                    <span className="chips-label">ยังไม่เจอที่นึกถึง? ลองเพิ่มเบาะแส:</span>
+                    {refineSuggestions.map((hint) => (
+                      <button
+                        key={hint}
+                        type="button"
+                        className="chip"
+                        onClick={() => {
+                          const nextQ = `${searchQuery.trim()} ${hint.split("/")[0].trim()}`.trim();
+                          setSearchQuery(nextQ);
+                          handleSearch(undefined, nextQ, "ai");
+                        }}
+                      >
+                        + {hint}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {!loading && relatedPlaylists.length > 0 && !selectedPlaylistId && (
+              <div className="chips-row" style={{ marginBottom: "0.85rem" }}>
+                <span className="chips-label">จำได้ไหมว่าอยู่ในชุดไหน?</span>
+                {relatedPlaylists.map((pl) => (
+                  <button
+                    key={pl.id}
+                    type="button"
+                    className="chip"
+                    onClick={() => {
+                      setSelectedPlaylistId(pl.id);
+                      setSelectedSpeaker("");
+                      setSelectedVideoIds(pl.video_ids);
+                      handleSearch(undefined, searchQuery, searchMode, channelName, pl.video_ids);
+                    }}
+                  >
+                    {pl.title} ({pl.match_count})
+                  </button>
+                ))}
               </div>
             )}
 

@@ -394,6 +394,41 @@ def search():
     norm_query = normalize_text(query)
     vid_filter = video_ids if video_ids else None
 
+    def _compute_related_playlists(result_items: list, ch_name: str, max_items: int = 6) -> list:
+        """Group matched videos into their YouTube playlists (<2ms in-memory, 0 DB/API calls) to jog user memory."""
+        if not result_items:
+            return []
+        matched_vids = {r.get("video_id") for r in result_items if r.get("video_id")}
+        if not matched_vids:
+            return []
+        pls = _load_channel_playlists(ch_name)
+        scored_pls = []
+        catch_all_words = ("ล่าสุด", "ทั้งหมด", "ยอดนิยม", "รวมคลิป")
+        for pl in pls:
+            pl_vids = pl.get("video_ids") or []
+            overlap = [v for v in pl_vids if v in matched_vids]
+            if not overlap:
+                continue
+            title = pl.get("title") or ""
+            is_catch_all = any(w in title for w in catch_all_words) or len(pl_vids) > 350
+            # Prefer specific lecture series over generic catch-all playlists
+            rank = len(overlap) * (0.35 if is_catch_all else 1.0)
+            scored_pls.append({
+                "id": pl["id"],
+                "title": title,
+                "channel_name": pl.get("channel_name"),
+                "match_count": len(overlap),
+                "video_count": pl.get("video_count") or len(pl_vids),
+                "video_ids": pl_vids,
+                "_rank": rank,
+            })
+        scored_pls.sort(key=lambda x: (-x["_rank"], -x["match_count"]))
+        out = []
+        for item in scored_pls[:max_items]:
+            item.pop("_rank", None)
+            out.append(item)
+        return out
+
     def _paginate_payload(full_payload: dict) -> dict:
         all_res = full_payload.get("results") or []
         start_i = (page - 1) * page_size
@@ -436,6 +471,7 @@ def search():
         resolved_terms = analysis.get("resolved_terms", [])
         search_phrases = analysis.get("search_phrases", []) or [query]
         hyde_quotes = analysis.get("hyde_quotes", []) or [query]
+        refine_suggestions = analysis.get("refine_suggestions", [])
         ai_hint = analysis.get("ai_hint", "")
 
         # Narrow down to matching speaker's videos first if a speaker was mentioned
@@ -730,6 +766,8 @@ def search():
             "mode": "ai",
             "ai_hint": ai_hint,
             "expanded_queries": list(dict.fromkeys(speaker_kws + title_kws + resolved_terms + search_phrases))[:10],
+            "refine_suggestions": refine_suggestions[:4],
+            "related_playlists": _compute_related_playlists(final_results, channel_name),
             "suggested_mode": suggestion["suggested_mode"],
             "suggested_reason": suggestion["suggested_reason"],
             "result_counts": {
@@ -857,9 +895,11 @@ def search():
                     "norm_hits": 0,
                     "hit_count": int(item.get("hit_count") or len(item.get("matches") or [])),
                     "best_match_score": 0.0,
+                    "sources": {source_kind},
                 }
             else:
                 merged[vid]["hit_count"] = max(merged[vid]["hit_count"], int(item.get("hit_count") or 0))
+                merged[vid].setdefault("sources", set()).add(source_kind)
 
             existing_starts = {round(m["start"], 1) for m in merged[vid]["matches"]}
             for match in item["matches"]:
@@ -968,9 +1008,11 @@ def search():
             )
         )
 
+        is_hybrid = ("primary" in (entry.get("sources") or set())) and ("semantic" in (entry.get("sources") or set()))
         rank_score = (
             entry["best_match_score"]
             + (18.0 if title_matched else 0.0)
+            + (12.0 if is_hybrid else 0.0)
             + min(15.0, total_clip_hits * 1.5)
         )
 
@@ -1001,6 +1043,7 @@ def search():
         "query": query,
         "mode": mode,
         "expanded_queries": expanded_queries,
+        "related_playlists": _compute_related_playlists(results, channel_name),
         "suggested_mode": suggestion["suggested_mode"],
         "suggested_reason": suggestion["suggested_reason"],
         "result_counts": {

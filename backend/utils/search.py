@@ -272,6 +272,7 @@ def analyze_vague_query_ai(query: str, api_key: str) -> Dict[str, Any]:
         "resolved_terms": [query],
         "search_phrases": [query],
         "hyde_quotes": [query],
+        "refine_suggestions": [],
         "ai_hint": f"กำลังค้นหาคลิปและเนื้อหาที่เกี่ยวข้องกับ \"{query}\"",
     }
     if not api_key:
@@ -294,6 +295,9 @@ def analyze_vague_query_ai(query: str, api_key: str) -> Dict[str, Any]:
   "hyde_quotes": [
     "ประโยคภาษาพูดสมมติแบบที่อาจารย์น่าจะพูดจริงในคลิปบรรยาย (2-3 ประโยคคนละมุม) โดยตัดตัวเลขเป๊ะๆ หรือชื่อสถานที่ที่ผู้ใช้อาจจำผิดออก แล้วขยายแก่นเรื่อง/คำที่เกี่ยวข้อง (เช่น ถ้าผู้ใช้จำว่า '40 เล่ม ฟิกฮ์การเงิน บิตคอยน์' ให้แต่งประโยคภาษาพูดเช่น 'มีเชคผู้รู้ท่านหนึ่งเขียนหนังสือคนเดียวหลายสิบเล่มจบเรื่องดอกเบี้ยและการเงิน' และ 'เรื่องดอกเบี้ยและการเงินเป็นฟิตนะห์ที่ใหญ่หลวงมากในยุคปัจจุบัน')"
   ],
+  "refine_suggestions": [
+    "คำใบ้สั้นๆ 3-4 แง่มุมที่ต่างกัน (ไม่เกิน 4 คำต่ออัน) เพื่อช่วยผู้ใช้ทวนความจำว่าคลิปที่หาอยู่ในมุมไหน (เช่น ถ้าถามเรื่อง 'หนังสือแนวทางซูฟีย์' -> ['อัซซัมซะมีย์', 'อัชชัรรอนี / ตอริกัต', 'อิมามอัลฆอซาลี', 'ชิริก / ความงมงาย'])"
+  ],
   "ai_hint": "สรุปสั้นๆ 1 ประโยคภาษาไทยว่า AI เข้าใจว่าผู้ใช้กำลังหาคลิปหรือเรื่องอะไร"
 }}
 
@@ -315,6 +319,7 @@ def analyze_vague_query_ai(query: str, api_key: str) -> Dict[str, Any]:
                 "resolved_terms": [str(x).strip() for x in parsed.get("resolved_terms", []) if str(x).strip()],
                 "search_phrases": [str(x).strip() for x in parsed.get("search_phrases", []) if str(x).strip()],
                 "hyde_quotes": hyde or [query],
+                "refine_suggestions": [str(x).strip() for x in parsed.get("refine_suggestions", []) if str(x).strip()][:4],
                 "ai_hint": str(parsed.get("ai_hint", "")).strip() or fallback["ai_hint"],
             }
     except Exception as e:
