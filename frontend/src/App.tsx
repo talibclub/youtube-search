@@ -32,12 +32,14 @@ interface SearchResult {
   video_id: string;
   title?: string;
   thumbnail?: string;
+  published_at?: string | null;
   channel_handle?: string;
   channel_name?: string;
   title_matched?: boolean;
   result_type?: "title" | "transcript" | "both";
   ai_reason?: string | null;
   match_count?: number;
+  max_score?: number;
   matches: Match[];
 }
 
@@ -152,6 +154,9 @@ export function App() {
   const [hasSearched, setHasSearched] = useState<boolean>(false);
   const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
   const [resultFilter, setResultFilter] = useState<"all" | "title" | "transcript">("all");
+  const [withinQuery, setWithinQuery] = useState<string>("");
+  const [sortBy, setSortBy] = useState<"relevance" | "hits" | "newest" | "oldest">("relevance");
+  const [yearFilter, setYearFilter] = useState<string>("all");
   const [totalSearchVideos, setTotalSearchVideos] = useState<number>(0);
   const [searchPage, setSearchPage] = useState<number>(1);
   const [hasMoreResults, setHasMoreResults] = useState<boolean>(false);
@@ -463,6 +468,9 @@ export function App() {
       const results = data.results || [];
       setSearchResults(results);
       setResultFilter("all");
+      setWithinQuery("");
+      setSortBy("relevance");
+      setYearFilter("all");
       setTotalSearchVideos(typeof data.total_videos === "number" ? data.total_videos : results.length);
       setHasMoreResults(Boolean(data.has_more));
       setSearchPage(1);
@@ -1354,12 +1362,60 @@ export function App() {
             {!loading && searchResults.length > 0 && (() => {
               const titleMatchCount = searchResults.filter((r) => r.title_matched).length;
               const transcriptMatchCount = searchResults.filter((r) => (r.matches?.length || 0) > 0).length;
-              const displayedResults =
+
+              const getYear = (r: SearchResult) => {
+                const pub = r.published_at || videos.find((v) => v.id === r.video_id)?.published_at || "";
+                const m = String(pub).match(/\b(20\d{2})\b/);
+                return m ? m[1] : "";
+              };
+
+              const availableYears = Array.from(
+                new Set(searchResults.map(getYear).filter(Boolean))
+              ).sort((a, b) => b.localeCompare(a));
+
+              const wq = withinQuery.trim().toLowerCase();
+              let displayedResults =
                 resultFilter === "title"
                   ? searchResults.filter((r) => r.title_matched)
                   : resultFilter === "transcript"
                   ? searchResults.filter((r) => (r.matches?.length || 0) > 0)
-                  : searchResults;
+                  : [...searchResults];
+
+              if (yearFilter !== "all") {
+                displayedResults = displayedResults.filter((r) => getYear(r) === yearFilter);
+              }
+              if (wq) {
+                displayedResults = displayedResults.filter((r) => {
+                  const vInfo = videos.find((v) => v.id === r.video_id);
+                  const haystack = [
+                    r.title || vInfo?.title || "",
+                    r.ai_reason || "",
+                    r.channel_name || "",
+                    ...(r.matches || []).map((m) => m.text),
+                  ]
+                    .join(" ")
+                    .toLowerCase();
+                  return haystack.includes(wq);
+                });
+              }
+
+              if (sortBy === "hits") {
+                displayedResults = [...displayedResults].sort(
+                  (a, b) => (b.match_count || b.matches.length) - (a.match_count || a.matches.length)
+                );
+              } else if (sortBy === "newest") {
+                displayedResults = [...displayedResults].sort((a, b) => {
+                  const pa = a.published_at || videos.find((v) => v.id === a.video_id)?.published_at || "";
+                  const pb = b.published_at || videos.find((v) => v.id === b.video_id)?.published_at || "";
+                  return pb.localeCompare(pa);
+                });
+              } else if (sortBy === "oldest") {
+                displayedResults = [...displayedResults].sort((a, b) => {
+                  const pa = a.published_at || videos.find((v) => v.id === a.video_id)?.published_at || "9999";
+                  const pb = b.published_at || videos.find((v) => v.id === b.video_id)?.published_at || "9999";
+                  return pa.localeCompare(pb);
+                });
+              }
 
               return (
               <>
@@ -1367,7 +1423,9 @@ export function App() {
                   <span>
                     พบผลลัพธ์ทั้งหมด {(totalSearchVideos || searchResults.length).toLocaleString()} วิดีโอ
                     {totalSearchVideos > searchResults.length
-                      ? ` (กำลังแสดง ${searchResults.length.toLocaleString()})`
+                      ? ` (กำลังแสดง ${displayedResults.length.toLocaleString()} / ${searchResults.length.toLocaleString()})`
+                      : displayedResults.length !== searchResults.length
+                      ? ` (กรองเหลือ ${displayedResults.length.toLocaleString()})`
                       : ""}
                   </span>
                   <div className="mode-toggle" role="group" aria-label="กรองประเภทผลลัพธ์">
@@ -1393,6 +1451,54 @@ export function App() {
                       พบในคำพูด ({transcriptMatchCount})
                     </button>
                   </div>
+                </div>
+
+                {/* Precision Narrow-Down Bar: Search-Within-Results + Year + Sort */}
+                <div
+                  style={{
+                    display: "flex",
+                    flexWrap: "wrap",
+                    gap: "0.5rem",
+                    alignItems: "center",
+                    marginBottom: "0.9rem",
+                  }}
+                >
+                  <input
+                    type="text"
+                    className="text-input"
+                    style={{ flex: "1 1 220px", padding: "0.45rem 0.75rem", fontSize: "0.85rem" }}
+                    placeholder="กรองแคบลงในผลลัพธ์นี้ (เช่น ชื่อซีรีส์, ชื่อวิทยากร, คำในคลิป)..."
+                    value={withinQuery}
+                    onChange={(e) => setWithinQuery(e.target.value)}
+                  />
+                  {availableYears.length > 1 && (
+                    <select
+                      className="text-input"
+                      style={{ width: "auto", padding: "0.45rem 0.65rem", fontSize: "0.85rem" }}
+                      value={yearFilter}
+                      onChange={(e) => setYearFilter(e.target.value)}
+                      aria-label="กรองตามปี"
+                    >
+                      <option value="all">ทุกปี</option>
+                      {availableYears.map((yr) => (
+                        <option key={yr} value={yr}>
+                          ปี {yr}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <select
+                    className="text-input"
+                    style={{ width: "auto", padding: "0.45rem 0.65rem", fontSize: "0.85rem" }}
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value as any)}
+                    aria-label="เรียงลำดับผลลัพธ์"
+                  >
+                    <option value="relevance">เรียง: ตรงที่สุด</option>
+                    <option value="hits">เรียง: พูดถึงบ่อยสุด</option>
+                    <option value="newest">เรียง: คลิปล่าสุด</option>
+                    <option value="oldest">เรียง: คลิปเก่าสุด</option>
+                  </select>
                 </div>
 
                 {displayedResults.length === 0 && (

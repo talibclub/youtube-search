@@ -390,6 +390,28 @@ def search():
     if not query:
         raise ValueError("query parameter is required")
 
+    # Parse Google-style exclude terms (e.g. "ซูฟีย์ -อิควาน -ชีอะฮ์")
+    import re as _re_ex
+    exclude_terms = [m.strip() for m in _re_ex.findall(r"(?:^|\s)-([^\s]+)", query) if len(m.strip()) >= 2]
+    if exclude_terms:
+        query = _re_ex.sub(r"(?:^|\s)-[^\s]+", " ", query).strip()
+        query = _re_ex.sub(r"\s+", " ", query)
+        if not query:
+            raise ValueError("กรุณาระบุคำค้นหาหลักนอกเหนือจากคำที่ตัดออก")
+    exclude_norms = [normalize_text(t) for t in exclude_terms if normalize_text(t)]
+
+    def _is_excluded(title_s: str, matches_list: list) -> bool:
+        if not exclude_norms:
+            return False
+        t_norm = normalize_text(title_s or "")
+        if any(ex in t_norm for ex in exclude_norms):
+            return True
+        if matches_list:
+            combined = " ".join(normalize_text(m.get("text", "")) for m in matches_list[:5])
+            if any(ex in combined for ex in exclude_norms):
+                return True
+        return False
+
     raw_lower = query.lower().strip()
     norm_query = normalize_text(query)
     vid_filter = video_ids if video_ids else None
@@ -713,7 +735,10 @@ def search():
         secondary_results = []
         for c in candidates:
             vid = c["video_id"]
+            if _is_excluded(c.get("title") or "", c.get("matches") or []):
+                continue
             rr = rerank_map.get(vid)
+            meta = video_meta_map.get(vid, {})
             # Keep matches in relevance order (most relevant timestamp FIRST, never truncated by 00:00 intro hits!)
             best_raw = max(
                 [float(m.get("score", 70.0)) for m in c["matches"]] + ([c["title_score"]] if c.get("title_matched") else []),
@@ -728,6 +753,7 @@ def search():
                     "video_id": vid,
                     "title": c["title"],
                     "thumbnail": c["thumbnail"],
+                    "published_at": meta.get("published_at") or None,
                     "channel_handle": c.get("channel_handle"),
                     "channel_name": c.get("channel_name"),
                     "title_matched": is_title_hit,
@@ -745,6 +771,7 @@ def search():
                     "video_id": vid,
                     "title": c["title"],
                     "thumbnail": c["thumbnail"],
+                    "published_at": meta.get("published_at") or None,
                     "channel_handle": c.get("channel_handle"),
                     "channel_name": c.get("channel_name"),
                     "title_matched": is_title_hit,
@@ -999,6 +1026,8 @@ def search():
 
         meta = video_meta_map.get(vid, {})
         title = meta.get("title", "")
+        if _is_excluded(title, entry["matches"]):
+            continue
         title_norm = normalize_text(title) if title else ""
         title_matched = bool(
             title and (
@@ -1022,6 +1051,7 @@ def search():
             "video_id": vid,
             "title": title or None,
             "thumbnail": meta.get("thumbnail") or f"https://img.youtube.com/vi/{vid}/mqdefault.jpg",
+            "published_at": meta.get("published_at") or None,
             "channel_handle": meta.get("channel_handle"),
             "channel_name": meta.get("channel_name"),
             "title_matched": title_matched,
