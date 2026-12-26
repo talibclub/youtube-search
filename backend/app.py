@@ -403,15 +403,23 @@ def search():
             limit=15,
         )
 
-        # Clean out overly generic phrases that cause noisy prefix matches
+        # Clean out overly generic single-word phrases that flood FTS limit=40 with unrelated videos
         noisy_tokens = {"ผู้", "คน", "ที่", "การ", "ความ", "เรื่อง", "อิสลาม", "ศาสนา", "อาจารย์"}
+        generic_single_words = {
+            "หนังสือ", "ตำรา", "แนวทาง", "หลักการ", "ประวัติศาสตร์", "ปัญหา",
+            "คำพูด", "ตัวอย่าง", "ความหมาย", "เวลา", "ชีวิต", "สังคม", "มุสลิม",
+        }
         clean_phrases = []
         for p in search_phrases:
             parts = [w for w in p.split() if w not in noisy_tokens and len(w) > 1]
-            if parts:
-                cleaned_p = " ".join(parts)
-                if cleaned_p not in clean_phrases:
-                    clean_phrases.append(cleaned_p)
+            if not parts:
+                continue
+            # Drop bare single generic words (e.g. "หนังสือ" or "แนวทาง" alone), keep them when paired (e.g. "หนังสือ ซูฟี")
+            if len(parts) == 1 and parts[0] in generic_single_words:
+                continue
+            cleaned_p = " ".join(parts)
+            if cleaned_p not in clean_phrases:
+                clean_phrases.append(cleaned_p)
         if not clean_phrases:
             clean_phrases = search_phrases[:5]
 
