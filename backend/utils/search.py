@@ -15,8 +15,8 @@ def normalize_text(text: str) -> str:
     """
     text = text.lower().strip()
     
-    # Strip silent ending consonants representing Arabic breath (หฺ, ฮฺ, ห์, ฮ์) before stripping tone/silent marks:
-    text = re.sub(r"[หฮ][์ฺ]", "", text)
+    # Strip silent ending consonants representing Arabic breath/glottal stop (หฺ, ฮฺ, ห์, ฮ์, อ์, อฺ) before stripping tone/silent marks:
+    text = re.sub(r"[หฮอ][์ฺ]", "", text)
     
     # Strip common Thai tone marks, silent marks, and vocalization aids:
     # ่ (่), ้ (้), ๊ (๊), ๋ (๋), ์ (การันต์), ฺ (พินทุ), ํ (นิคหิต), ๎ (ยามักการ), ็ (ไม้ไต่คู้)
@@ -115,7 +115,8 @@ ISLAMIC_SYNONYMS = {
     "ฏอหาก": ["ฏอลาก", "ตอลาก", "หย่า", "หย่าร้าง", "الطلاق", "طلاق", "talaq"],
     "อิจญ์มาอ์": ["อิจญ์มาอ์", "อิจมาอ์", "มติเอกฉันท์", "الإجماع", "إجماع", "ijma"],
     "กิยาส": ["กิยาส", "กียาส", "เทียบเคียง", "القياس", "قياس", "qiyas"],
-    "ซูฟี": ["ซูฟี", "ซูฟีย์", "ซูฟีเยาะห์", "ตะเศาวุฟ", "ตะซอวุฟ", "ตอริกัต", "الصوفية", "صوفية", "التصوف", "sufi"],
+    "ซูฟี": ["ซูฟี", "ซูฟีย์", "สูฟี", "สูฟีย์", "ซูฟีเยาะห์", "ตะเศาวุฟ", "ตะซอวุฟ", "ตอริกัต", "الصوفية", "صوفية", "التصوف", "sufi"],
+    "อิบนุตัยมียะฮ์": ["อิบนุตัยมียะฮ์", "อิบนุตัยมียะห์", "อิบนุไตมียะฮ์", "อิบนุไตมียะห์", "อิบนุตัยมียะ", "ชัยคุลอิสลาม", "ابن تيمية"],
     "มัซฮับ": ["มัซฮับ", "มัสฮับ", "สำนักคิด", "المذهب", "مذهب", "madhhab"],
     "อุลามาอ์": ["อุลามาอ์", "อุละมาอ์", "อุลามะฮ์", "นักวิชาการ", "ผู้รู้", "العلماء", "علماء", "ulama"],
 }
@@ -150,7 +151,9 @@ def get_arabic_al_variants(query: str) -> List[str]:
 def get_local_synonyms(query: str, include_english: bool = True) -> List[str]:
     norm_q = normalize_text(query)
     results = list(get_arabic_al_variants(query))
-    seen_norm = {normalize_text(r) for r in results if normalize_text(r)}
+    # Deduplicate by raw lowercase text (NOT normalize_text!) so distinct Thai consonant spellings
+    # like หะดีษ vs หะดีส, ซูฟี vs สูฟี, ซุนนะฮ์ vs ซุนนะห์ are ALL preserved for Gemini norm_text FTS5!
+    seen_raw = {r.strip().lower() for r in results if r and r.strip()}
 
     for key, synonyms in ISLAMIC_SYNONYMS.items():
         syn_norms = {normalize_text(s) for s in synonyms if normalize_text(s)}
@@ -158,9 +161,9 @@ def get_local_synonyms(query: str, include_english: bool = True) -> List[str]:
             for s in synonyms:
                 if not include_english and re.fullmatch(r"[a-zA-Z0-9\s\-]+", s):
                     continue
-                sn = normalize_text(s)
-                if sn and sn not in seen_norm:
-                    seen_norm.add(sn)
+                sr = s.strip().lower()
+                if sr and sr not in seen_raw:
+                    seen_raw.add(sr)
                     results.append(s)
     return results
 

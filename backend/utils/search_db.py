@@ -252,27 +252,41 @@ def _build_fts_trigram_query(queries: List[str], exact_only: bool = False) -> st
             return f'(" {t}" OR "{t} ")'
         return ""
 
-    # Expand Thai trailing -ี <-> -ีย์ variants (e.g. ซูฟี <-> ซูฟีย์, ซะละฟี <-> ซะละฟีย์)
+    # Expand universal Thai transliteration variants:
+    # - trailing -ี <-> -ีย์ (ซูฟี <-> ซูฟีย์)
+    # - trailing ฮ์ <-> ห์ <-> bare stem (ซุนนะฮ์ <-> ซุนนะห์ <-> ซุนนะ, บิดอะฮ์ <-> บิดอะห์, ฟิกฮ์ <-> ฟิกห์)
+    # - trailing อ์ <-> bare stem (ริบาอ์ <-> ริบา, ดุอาอ์ <-> ดุอา, อุละมาอ์ <-> อุละมา)
+    # - ไ- <-> -ัย (อิบนุไตมียะฮ์ <-> อิบนุตัยมียะฮ์)
     expanded_queries = []
     seen_eq = set()
+
+    def _add_eq(cand: str):
+        cand = (cand or "").strip()
+        if cand and cand not in seen_eq:
+            seen_eq.add(cand)
+            expanded_queries.append(cand)
+
     for q in queries:
         cq = (q or "").replace('"', '').replace("'", "").strip()
         if not cq:
             continue
-        for cand in [cq]:
-            if cand not in seen_eq:
-                seen_eq.add(cand)
-                expanded_queries.append(cand)
+        _add_eq(cq)
         if cq.endswith("ีย์") and len(cq) >= 4:
-            alt = cq[:-2]  # ซูฟีย์ -> ซูฟี
-            if alt not in seen_eq:
-                seen_eq.add(alt)
-                expanded_queries.append(alt)
+            _add_eq(cq[:-2])  # ซูฟีย์ -> ซูฟี
         elif cq.endswith("ี") and not cq.endswith("ีย์") and len(cq) >= 3:
-            alt = cq + "ย์"  # ซูฟี -> ซูฟีย์
-            if alt not in seen_eq:
-                seen_eq.add(alt)
-                expanded_queries.append(alt)
+            _add_eq(cq + "ย์")  # ซูฟี -> ซูฟีย์
+        if cq.endswith("ฮ์") and len(cq) >= 4:
+            _add_eq(cq[:-2] + "ห์")
+            _add_eq(cq[:-2])
+        elif cq.endswith("ห์") and len(cq) >= 4:
+            _add_eq(cq[:-2] + "ฮ์")
+            _add_eq(cq[:-2])
+        if cq.endswith("อ์") and len(cq) >= 4:
+            _add_eq(cq[:-2])
+        if "ไต" in cq:
+            _add_eq(cq.replace("ไต", "ตัย"))
+        elif "ตัย" in cq:
+            _add_eq(cq.replace("ตัย", "ไต"))
 
     clauses = []
     seen_clauses = set()
