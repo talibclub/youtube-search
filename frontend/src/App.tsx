@@ -102,6 +102,15 @@ const API_BASE =
 
 const QUICK_TOPICS = ["ซุนนะฮ์", "ดุอาอ์", "การอาบน้ำละหมาด", "ความศรัทธา", "วันกิยามะฮ์"];
 
+const LIFE_TOPICS: { label: string; query: string; mode: "smart" | "ai" }[] = [
+  { label: "ใจไม่สงบ / บททดสอบ", query: "บททดสอบ ใจไม่สงบ ความเครียด", mode: "ai" },
+  { label: "การเงิน / ดอกเบี้ย", query: "ดอกเบี้ย", mode: "smart" },
+  { label: "ครอบครัว / แต่งงาน", query: "แต่งงาน ครอบครัว", mode: "smart" },
+  { label: "ละหมาด / มือใหม่", query: "การละหมาด", mode: "smart" },
+  { label: "สงสัยเรื่องพระเจ้า", query: "พิสูจน์การมีอยู่ของพระเจ้า", mode: "ai" },
+  { label: "แนะนำหนังสือ", query: "แนะนำหนังสือ", mode: "smart" },
+];
+
 const CHANNEL_OPTIONS = [
   { handle: "all", label: "ทุกช่อง" },
   { handle: "@AssabiqoonPublisher", label: "สำนักพิมพ์อัซซาบิกูน" },
@@ -149,6 +158,7 @@ export function App() {
   const [searchMode, setSearchMode] = useState<"exact" | "smart" | "ai">("exact");
   const [aiHint, setAiHint] = useState<string | null>(null);
   const [aiDetailsOpen, setAiDetailsOpen] = useState<boolean>(false);
+  const [previewClip, setPreviewClip] = useState<{ videoId: string; start: number } | null>(null);
   const [expandedTerms, setExpandedTerms] = useState<string[]>([]);
   const [refineSuggestions, setRefineSuggestions] = useState<string[]>([]);
   const [relatedPlaylists, setRelatedPlaylists] = useState<
@@ -404,7 +414,10 @@ export function App() {
   };
 
   const looksLikeMemoryQuery = (q: string) =>
-    q.length >= 28 || /(จำได้ว่า|จำชื่อไม่ได้|พูดเรื่อง|ที่บอกว่า|เคยพูด|คลิปไหน|อาจารย์.*พูด)/.test(q);
+    q.length >= 28 ||
+    /(จำได้ว่า|จำชื่อไม่ได้|พูดเรื่อง|ที่บอกว่า|เคยพูด|คลิปไหน|อาจารย์.*พูด|ทำไม|อย่างไร|ยังไง|ผิดไหม|ได้ไหม|คืออะไร|ต้องทำไง|แบบไหน)/.test(
+      q
+    );
 
   const handleSearch = async (
     e?: React.FormEvent,
@@ -1063,22 +1076,41 @@ export function App() {
               </div>
             )}
             {!hasSearched && (
-              <div className="chips-row chips-row-compact">
-                <span className="chips-label">ยอดนิยม:</span>
-                {QUICK_TOPICS.map((term) => (
-                  <button
-                    key={term}
-                    type="button"
-                    className="chip"
-                    onClick={() => {
-                      setSearchQuery(term);
-                      handleSearch(undefined, term);
-                    }}
-                  >
-                    {term}
-                  </button>
-                ))}
-              </div>
+              <>
+                <div className="chips-row chips-row-compact">
+                  <span className="chips-label">เริ่มจากเรื่อง:</span>
+                  {LIFE_TOPICS.map((t) => (
+                    <button
+                      key={t.label}
+                      type="button"
+                      className="chip chip-starter"
+                      onClick={() => {
+                        setSearchQuery(t.query);
+                        setSearchMode(t.mode);
+                        handleSearch(undefined, t.query, t.mode);
+                      }}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="chips-row chips-row-compact">
+                  <span className="chips-label">ยอดนิยม:</span>
+                  {QUICK_TOPICS.map((term) => (
+                    <button
+                      key={term}
+                      type="button"
+                      className="chip"
+                      onClick={() => {
+                        setSearchQuery(term);
+                        handleSearch(undefined, term);
+                      }}
+                    >
+                      {term}
+                    </button>
+                  ))}
+                </div>
+              </>
             )}
 
             {/* Recent History (compact single-line truncated chips + delete/clear controls) */}
@@ -1698,6 +1730,28 @@ export function App() {
                                   <span>·</span>
                                   <button
                                     type="button"
+                                    className={`link-btn ${
+                                      previewClip?.videoId === result.video_id &&
+                                      previewClip?.start === match.start
+                                        ? "active"
+                                        : ""
+                                    }`}
+                                    onClick={() =>
+                                      setPreviewClip((prev) =>
+                                        prev && prev.videoId === result.video_id && prev.start === match.start
+                                          ? null
+                                          : { videoId: result.video_id, start: match.start }
+                                      )
+                                    }
+                                  >
+                                    {previewClip?.videoId === result.video_id &&
+                                    previewClip?.start === match.start
+                                      ? "ปิดคลิป"
+                                      : "ฟังช่วงนี้"}
+                                  </button>
+                                  <span>·</span>
+                                  <button
+                                    type="button"
                                     className="link-btn"
                                     onClick={() => handleCopyLink(result.video_id, match.start)}
                                   >
@@ -1728,6 +1782,20 @@ export function App() {
                                     ดูบริบท
                                   </button>
                                 </div>
+                                {previewClip?.videoId === result.video_id &&
+                                  previewClip?.start === match.start && (
+                                    <div className="inline-player-wrap">
+                                      <iframe
+                                        className="inline-player-frame"
+                                        src={`https://www.youtube.com/embed/${result.video_id}?start=${Math.floor(
+                                          match.start
+                                        )}&autoplay=1&rel=0`}
+                                        title={title}
+                                        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                                        allowFullScreen
+                                      />
+                                    </div>
+                                  )}
                               </div>
                             </div>
                           );
