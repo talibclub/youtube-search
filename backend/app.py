@@ -452,7 +452,7 @@ def search():
     norm_query = normalize_text(query)
     vid_filter = video_ids if video_ids else None
 
-    def _compute_related_playlists(result_items: list, ch_name: str, max_items: int = 6) -> list:
+    def _compute_related_playlists(result_items: list, ch_name: str, max_items: int = 50) -> list:
         """Group matched videos into their YouTube playlists (<2ms in-memory, 0 DB/API calls) to jog user memory."""
         if not result_items:
             return []

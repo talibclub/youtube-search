@@ -148,6 +148,7 @@ export function App() {
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [searchMode, setSearchMode] = useState<"exact" | "smart" | "ai">("exact");
   const [aiHint, setAiHint] = useState<string | null>(null);
+  const [aiDetailsOpen, setAiDetailsOpen] = useState<boolean>(false);
   const [expandedTerms, setExpandedTerms] = useState<string[]>([]);
   const [refineSuggestions, setRefineSuggestions] = useState<string[]>([]);
   const [relatedPlaylists, setRelatedPlaylists] = useState<
@@ -1314,53 +1315,76 @@ export function App() {
             )}
 
             {!loading && aiHint && (
-              <div className="ai-hint-banner">
-                <div className="ai-hint-text">{aiHint}</div>
-                {expandedTerms.length > 0 && (
-                  <div className="ai-hint-terms">
-                    คำที่ AI ใช้ค้นหา: {expandedTerms.slice(0, 8).join(" · ")}
-                  </div>
-                )}
-                {refineSuggestions.length > 0 && (
-                  <div className="chips-row" style={{ marginTop: "0.6rem" }}>
-                    <span className="chips-label">ยังไม่เจอที่นึกถึง? ลองเพิ่มเบาะแส:</span>
-                    {refineSuggestions.map((hint) => (
-                      <button
-                        key={hint}
-                        type="button"
-                        className="chip"
-                        onClick={() => {
-                          const nextQ = `${searchQuery.trim()} ${hint.split("/")[0].trim()}`.trim();
-                          setSearchQuery(nextQ);
-                          handleSearch(undefined, nextQ, "ai");
-                        }}
-                      >
-                        + {hint}
-                      </button>
-                    ))}
+              <div className="ai-hint-banner ai-hint-compact">
+                <div className="ai-hint-top-row">
+                  <div className="ai-hint-text">{aiHint}</div>
+                  {(expandedTerms.length > 0 || refineSuggestions.length > 0) && (
+                    <button
+                      type="button"
+                      className="ai-hint-toggle"
+                      onClick={() => setAiDetailsOpen((v) => !v)}
+                    >
+                      {aiDetailsOpen ? "ซ่อนเบาะแส ▲" : "เพิ่มเบาะแส ▼"}
+                    </button>
+                  )}
+                </div>
+                {aiDetailsOpen && (
+                  <div className="ai-hint-details">
+                    {expandedTerms.length > 0 && (
+                      <div className="ai-hint-terms">
+                        คำที่ใช้ค้น: {expandedTerms.slice(0, 8).join(" · ")}
+                      </div>
+                    )}
+                    {refineSuggestions.length > 0 && (
+                      <div className="chips-row chips-row-compact" style={{ marginTop: "0.45rem" }}>
+                        <span className="chips-label">เบาะแส:</span>
+                        {refineSuggestions.map((hint) => (
+                          <button
+                            key={hint}
+                            type="button"
+                            className="chip"
+                            onClick={() => {
+                              const nextQ = `${searchQuery.trim()} ${hint.split("/")[0].trim()}`.trim();
+                              setSearchQuery(nextQ);
+                              handleSearch(undefined, nextQ, "ai");
+                            }}
+                          >
+                            + {hint}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
             )}
 
             {!loading && relatedPlaylists.length > 0 && !selectedPlaylistId && (
-              <div className="chips-row" style={{ marginBottom: "0.85rem" }}>
-                <span className="chips-label">จำได้ไหมว่าอยู่ในชุดไหน?</span>
-                {relatedPlaylists.map((pl) => (
-                  <button
-                    key={pl.id}
-                    type="button"
-                    className="chip"
-                    onClick={() => {
-                      setSelectedPlaylistId(pl.id);
-                      setSelectedSpeaker("");
-                      setSelectedVideoIds(pl.video_ids);
-                      handleSearch(undefined, searchQuery, searchMode, channelName, pl.video_ids);
-                    }}
-                  >
-                    {pl.title} ({pl.match_count})
-                  </button>
-                ))}
+              <div className="series-picker-bar">
+                <label className="series-picker-label" htmlFor="related-series-select">
+                  จำได้ไหมว่าอยู่ในชุดไหน?
+                </label>
+                <select
+                  id="related-series-select"
+                  className="series-picker-select"
+                  value=""
+                  onChange={(e) => {
+                    const plId = e.target.value;
+                    const pl = relatedPlaylists.find((p) => p.id === plId);
+                    if (!pl) return;
+                    setSelectedPlaylistId(pl.id);
+                    setSelectedSpeaker("");
+                    setSelectedVideoIds(pl.video_ids);
+                    handleSearch(undefined, searchQuery, searchMode, channelName, pl.video_ids);
+                  }}
+                >
+                  <option value="">เลือกชุดซีรีส์ (ทั้งหมด {relatedPlaylists.length} ชุด)...</option>
+                  {relatedPlaylists.map((pl) => (
+                    <option key={pl.id} value={pl.id}>
+                      {pl.title} ({pl.match_count} คลิป)
+                    </option>
+                  ))}
+                </select>
               </div>
             )}
 
