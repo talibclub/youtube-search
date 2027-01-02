@@ -49,7 +49,7 @@ def turso_fetch_batch(session, turso_url, turso_hdrs, lo, hi):
         raw = base64.b64decode(blob_b64 + "=" * (-len(blob_b64) % 4))
         if len(raw) != 4096:
             continue
-        vec = list(struct.unpack("<1024f", raw))
+        vec = [round(x, 5) for x in struct.unpack("<1024f", raw)]
         out.append({
             "id": f"{vid}_{rowid}",
             "values": vec,
